@@ -322,6 +322,48 @@ def wait_audio_ready(timeout: float) -> None:
             time.sleep(0.5)
 
 
+def _logon_played(marker: str) -> bool:
+    try:
+        return LOGON_MARKER.read_text(encoding="utf-8").strip() == marker
+    except OSError:
+        return False
+
+
+def claim_logon_play(marker: str) -> bool:
+    """同一次登录的登录音只由一个进程播：--chime 快速通道与守护程序用原子文件标记互斥。
+    返回 True 表示“我来播”；False 表示已经播过或另一个进程正在播。"""
+    try:
+        fd = os.open(str(LOGON_MARKER), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, (marker + ":pending").encode("utf-8"))
+        os.close(fd)
+        return True
+    except FileExistsError:
+        pass
+    except OSError:
+        return True                 # 文件系统异常时直接播，避免静默失败
+    try:
+        content = LOGON_MARKER.read_text(encoding="utf-8").strip()
+        age = time.time() - LOGON_MARKER.stat().st_mtime
+    except OSError:
+        return False
+    if content == marker:
+        return False                # 已播过
+    if content == marker + ":pending" and age < 30:
+        return False                # 另一个进程正在播
+    try:
+        LOGON_MARKER.write_text(marker + ":pending", encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def finish_logon_play(marker: str) -> None:
+    try:
+        LOGON_MARKER.write_text(marker, encoding="utf-8")
+    except OSError:
+        pass
+
+
 def acquire_single_instance():
     """命名互斥量做单实例：返回要一直持有的互斥量句柄；已有实例返回 None。"""
     kernel32.CreateMutexW.restype = wt.HANDLE
@@ -798,7 +840,11 @@ class Daemon:
         winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_NODEFAULT)   # 同步，播完才返回
 
     def _logon_loop(self) -> None:
-        """守护程序刚启动：若是登录后不久（计划任务登录触发器拉起），等音频设备就绪后播登录音。同一次登录只播一次。"""
+        """守护程序刚启动：若是登录后不久（计划任务登录触发器拉起），尽早播登录音。同一次登录只播一次。
+
+        延迟优化（2027-01-01）：原先先 wait_audio_ready 轮询（0.5s 一步）再固定 sleep(0.8) 才播，
+        登录后到出声要 3 秒多。现在一进入就尝试播放，放不出来或设备没就绪才每 0.15s 重试（最长 20s），
+        设备就绪的瞬间就出声；日志里记下启动到出声的耗时。与 HKCU Run 的 --chime 快速通道用原子标记互斥。"""
         try:
             trig = self._find_trigger("logon")
             if not trig or trig.get("enabled") is False:
@@ -806,14 +852,28 @@ class Daemon:
             marker, shell_started = shell_info()
             if not marker or shell_started is None or time.time() - shell_started > LOGON_WINDOW:
                 return                  # 不是刚登录（手动重启 / 看门狗重启）
-            if LOGON_MARKER.exists() and LOGON_MARKER.read_text(encoding="utf-8").strip() == marker:
-                return                  # 这次登录已经播过
-            wait_audio_ready(30)
-            time.sleep(0.8)
+            if not claim_logon_play(marker):
+                return                  # 这次登录已经播过（或 --chime 正在播）
+            t0 = time.time()
             wav = self._trigger_wav("logon")
-            if wav is not None and wav.exists() and self.player.play(wav, "logon", cooldown=0):
-                log(f"登录 → 播放 {wav.name}")
-                LOGON_MARKER.write_text(marker, encoding="utf-8")
+            if wav is None or not wav.exists():
+                log(f"登录音 WAV 不存在: {wav}")
+                finish_logon_play(marker)
+                return
+            import winsound
+            played = False
+            while time.time() - t0 < 20.0:
+                try:
+                    winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+                    played = True
+                    break
+                except Exception:
+                    time.sleep(0.15)        # 默认音频设备还没就绪，稍后重试
+            finish_logon_play(marker)
+            if played:
+                log(f"登录 → 播放 {wav.name}（启动后 {time.time() - t0:.2f}s，登录后 {time.time() - shell_started:.1f}s）")
+            else:
+                log("登录音：20s 内默认音频设备仍未就绪，放弃播放")
         except Exception as ex:
             log(f"logon error: {ex}")
 
@@ -1072,8 +1132,30 @@ def remove_run_key(quiet: bool = False) -> None:
         pass
 
 
+def winreg_create_run(chime: bool = True):
+    """HKCU Run：explorer 启动时立即执行。默认写 --chime 快速通道（登录音抢时间，约 0.2s 出声）；
+    守护程序本体仍由计划任务启动（有崩溃重启和看门狗）。单实例 + marker 保证两者不重复播放。"""
+    import winreg
+    k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY)
+    cmd = autostart_command()
+    if chime:
+        cmd += " --chime"
+    winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, cmd)
+    return k
+
+
+def run_key_value() -> str | None:
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            return winreg.QueryValueEx(k, RUN_NAME)[0]
+    except OSError:
+        return None
+
+
 def install_autostart() -> bool:
-    """安装计划任务（取代 HKCU Run：Run 项会被 Windows 延迟十几秒才启动，赶不上开机登录音）。"""
+    """安装自启：计划任务（登录即启动、崩溃重启、看门狗、无运行时长上限）+ HKCU Run 的 --chime 快速通道
+    （explorer 启动时立刻抢播登录音；计划任务在登录高压时可能晚 5~10 秒才启动）。"""
     exe, args = autostart_command_parts()
     xml_path = BASE_DIR / "daemon_task.xml"
     xml_path.write_text(task_xml(exe, args), encoding="utf-16")
@@ -1081,19 +1163,13 @@ def install_autostart() -> bool:
     if rc != 0:
         print(f"[自启] 计划任务创建失败（rc={rc}）: {out.strip()}")
         print("[自启] 回退到 HKCU Run 方式")
-        winreg_create_run()
+        winreg_create_run(chime=False)
         print(f"[自启] 已写入 HKCU Run：{autostart_command()}")
         return False
-    remove_run_key(quiet=True)
+    winreg_create_run(chime=True)
     print(f"[自启] 已创建计划任务 {TASK_NAME}：登录即启动、崩溃 1 分钟内重启、每 5 分钟看门狗、无运行时长上限")
+    print(f"[自启] 已写入 HKCU Run 快速登录音通道：{run_key_value()}")
     return True
-
-
-def winreg_create_run():
-    import winreg
-    k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY)
-    winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, autostart_command())
-    return k
 
 
 def remove_autostart() -> None:
@@ -1105,9 +1181,12 @@ def remove_autostart() -> None:
 
 
 def autostart_status() -> str:
-    """'计划任务·已启用' / '计划任务·已停用' / 'HKCU Run' / '未设置'。"""
+    """'计划任务·已启用' / '计划任务·已停用' / 'HKCU Run' / '未设置'（任务启用且有 Run 快速通道时加 +快速登录音）。"""
     if task_installed():
-        return "计划任务·已启用" if task_enabled() else "计划任务·已停用"
+        base = "计划任务·已启用" if task_enabled() else "计划任务·已停用"
+        if task_enabled() and (run_key_value() or "").strip().endswith("--chime"):
+            base += "+快速登录音"
+        return base
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
@@ -1155,14 +1234,60 @@ def is_running() -> bool:
     return str(pid) in out
 
 
+def play_logon_chime_fast() -> int:
+    """登录瞬间的快速通道（HKCU Run 启动的 --chime 子进程，比计划任务更早）：只做“检查是不是刚登录 + 播登录音”，
+    不装 hook、不启动 WMI，进程启动后约 0.2s 内出声。同一次登录靠原子标记与守护程序互相去重。"""
+    t0 = time.time()
+    try:
+        scheme = json.loads(SCHEME_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return 0
+    trig = next((t for t in scheme.get("triggers", []) if t.get("id") == "logon"), None)
+    if not trig or trig.get("enabled") is False:
+        return 0
+    marker, shell_started = shell_info()
+    if not marker or shell_started is None or time.time() - shell_started > LOGON_WINDOW:
+        return 0                        # 不是刚登录（Run 键被手动执行等）
+    if not claim_logon_play(marker):
+        return 0                        # 已经播过 / 另一个进程正在播
+    tag = trig.get("tag", "yuzu")
+    if scheme.get("mode") == "random":
+        import random as _random
+        pool = [c for c in (scheme.get("random_pool") or []) if c] or list(scheme.get("characters") or [])
+        _random.shuffle(pool)
+        wav = next((WAV_DIR / f"voice__{c}__{tag}.wav" for c in pool
+                    if (WAV_DIR / f"voice__{c}__{tag}.wav").exists()), None)
+    else:
+        wav = WAV_DIR / trig.get("wav_name", f"voice__{scheme.get('character', 'roka')}__{tag}.wav")
+    if wav is None or not wav.exists():
+        finish_logon_play(marker)
+        return 0
+    import winsound
+    try:
+        while time.time() - t0 < 20.0:
+            try:
+                winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+                break
+            except Exception:
+                time.sleep(0.15)
+    except Exception:
+        pass
+    finish_logon_play(marker)
+    log(f"登录 → 播放 {wav.name}（--chime 快速通道，启动后 {time.time() - t0:.2f}s，登录后 {time.time() - shell_started:.1f}s）")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Frontground Trigger Sound Daemon (Roka system voice)")
     ap.add_argument("--debug", action="store_true")
+    ap.add_argument("--chime", action="store_true", help="仅快速播放登录音后退出（供 HKCU Run 登录早期启动）")
     ap.add_argument("--install", action="store_true")
     ap.add_argument("--remove-autostart", action="store_true")
     ap.add_argument("--stop", action="store_true")
     ap.add_argument("--status", action="store_true")
     args = ap.parse_args(argv)
+    if args.chime:
+        return play_logon_chime_fast()
     if args.install:
         install_autostart()
         return 0

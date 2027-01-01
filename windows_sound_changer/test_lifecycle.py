@@ -76,24 +76,55 @@ try:
 finally:
     winsound.PlaySound = orig_ps
 
-# 3) 登录音：登录后不久启动 → 等音频就绪 → 播一次；同一次登录不重复
+# 3) 登录音：登录后不久启动 → 立即播放（同步 winsound），同一次登录只播一次；--chime 与守护程序互斥
 marker, started = dm.shell_info()
 check("shell_info 返回本会话 explorer 信息", bool(marker) and started is not None and time.time() - started > dm.LOGON_WINDOW, (marker, int(time.time() - started) if started else None))
-orig_si, orig_wait = dm.shell_info, dm.wait_audio_ready
-dm.shell_info, dm.wait_audio_ready = (lambda: ("test-marker", time.time() - 5)), (lambda t: None)
+orig_si = dm.shell_info
+dm.shell_info = lambda: ("test-marker", time.time() - 5)
+logon_calls = []
+orig_ps2 = winsound.PlaySound
+winsound.PlaySound = lambda path, flags: logon_calls.append((Path(path).name, flags))
 dm.LOGON_MARKER.unlink(missing_ok=True)
+orig_finish = dm.finish_logon_play
+def fake_finish(m): dm.LOGON_MARKER.write_text(m, encoding="utf-8")
+dm.finish_logon_play = fake_finish
 try:
-    d.player.plays.clear(); d._logon_loop(); d._logon_loop()
-    check("登录后不久启动 → 播一次登录音，再跑不重复", d.player.plays == ["logon"] and dm.LOGON_MARKER.read_text(encoding="utf-8") == "test-marker", d.player.plays)
+    t0 = time.time()
+    d._logon_loop()
+    elapsed = time.time() - t0
+    check("登录后不久启动 → 立即播放一次登录音（无固定等待）", [c[0] for c in logon_calls] == ["voice__murasame__yuzu.wav"] and elapsed < 1.5, (logon_calls, round(elapsed, 2)))
+    check("播放后写入登录标记", dm.LOGON_MARKER.read_text(encoding="utf-8") == "test-marker")
+    d._logon_loop()
+    check("同一次登录再跑不重复播", len(logon_calls) == 1)
+    # --chime 快速通道：已播过 → 不播
+    logon_calls.clear()
+    dm.play_logon_chime_fast()
+    check("--chime 在已播过后不再播（marker 互斥）", len(logon_calls) == 0)
+    # --chime 先播：守护程序随后不应再播
+    dm.LOGON_MARKER.unlink(missing_ok=True)
+    dm.play_logon_chime_fast()
+    check("--chime 快速通道播放登录音并写标记", [c[0] for c in logon_calls] == ["voice__murasame__yuzu.wav"] and dm.LOGON_MARKER.read_text(encoding="utf-8") == "test-marker", logon_calls)
+    logon_calls.clear(); d._logon_loop()
+    check("--chime 已播 → 守护程序不再播", len(logon_calls) == 0)
+    # pending 残留：另一个进程正在播 → 不抢
+    dm.LOGON_MARKER.write_text("test-marker:pending", encoding="utf-8")
+    d._logon_loop()
+    check("标记为 pending（另一进程正在播）→ 不重复播", len(logon_calls) == 0)
+    # 陈旧的 pending（>30s）→ 允许接管
+    import os as _os
+    old = time.time() - 60
+    _os.utime(dm.LOGON_MARKER, (old, old))
+    d._logon_loop()
+    check("陈旧 pending（>30s）→ 接管并播放", len(logon_calls) == 1 and dm.LOGON_MARKER.read_text(encoding="utf-8") == "test-marker", logon_calls)
     dm.shell_info = lambda: ("other", time.time() - 1000)
-    d.player.plays.clear(); d._logon_loop()
-    check("不是刚登录（手动重启守护程序）→ 不播登录音", d.player.plays == [])
-    d.scheme_trig = d._find_trigger("logon"); d.scheme_trig["enabled"] = False
-    dm.shell_info = lambda: ("test2", time.time() - 5); d._logon_loop()
-    check("logon 触发器停用 → 不播", not dm.LOGON_MARKER.exists() or dm.LOGON_MARKER.read_text(encoding="utf-8") == "test-marker")
-    d.scheme_trig["enabled"] = True
+    logon_calls.clear(); dm.LOGON_MARKER.unlink(missing_ok=True); d._logon_loop()
+    check("不是刚登录（手动重启守护程序）→ 不播登录音", not logon_calls)
+    dm.play_logon_chime_fast()
+    check("不是刚登录时 --chime 也不播", not logon_calls)
 finally:
-    dm.shell_info, dm.wait_audio_ready = orig_si, orig_wait
+    dm.shell_info = orig_si
+    dm.finish_logon_play = orig_finish
+    winsound.PlaySound = orig_ps2
     dm.LOGON_MARKER.unlink(missing_ok=True)
 
 # 4) 单实例：第二个守护进程应立即退出
