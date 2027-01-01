@@ -1,0 +1,28 @@
+# 解包出的游戏音频（版权素材，不入库）
+extracted_audio/
+
+# 第三方解包工具的二进制（GARbro / KrkrDump / KrkrExtract），只保留自己写的提取器源码
+tools/*
+!tools/AudioExtractor.cs
+
+# 运行时产物
+windows_sound_changer/wav_cache/
+windows_sound_changer/backup/
+windows_sound_changer/reports/
+windows_sound_changer/custom_sounds/
+windows_sound_changer/scheme_map.json
+windows_sound_changer/manager_state.json
+windows_sound_changer/*.log
+windows_sound_changer/*.pid
+
+# 由游戏 CG 制作的本地图标（版权素材，不入库；仓库提供原创的 manager.ico）
+windows_sound_changer/manager_roka.ico
+
+# Python
+__pycache__/
+*.pyc
+
+# 临时文件
+_*.py
+_*.png
+*.tmp
