@@ -187,24 +187,28 @@ python win_sound_changer.py report     # 生成替换表单
   所以无论 Win 键、任务栏按钮还是 Ctrl+Esc 打开都会响，Win 键被游戏吃掉、菜单没弹出来时不响。
 - **登录 / 关机音由守护程序负责，而不是注册表**（触发器 `logon` / `logoff`）：
   - 开机音不响的根因：本机“播放 Windows 启动声音”是关闭的（`HKLM\...\LogonUI\BootAnimation\DisableStartupSound=1`），
-    Windows 根本不播 `WindowsLogon` 注册表项。现在由**两条并行路径**拉起登录音，同一次登录靠 `daemon.logon_marker`
-    （含 `pid:explorer启动时间`，写入用原子 `O_EXCL`，抢到的进程才播）保证只播一次：
-    1. **HKCU Run 的 `--chime` 快速通道**：explorer 启动时立刻执行 `settings_sound_daemon.pyw --chime`，
-       该模式只做“确认刚登录 + 直接播登录音”，不装 hook 不启 WMI；实测冷启动 0.34s（进程内 0.001s 即调用播放）。
-    2. **计划任务登录触发器**（`YuzuSoftSoundDaemon`）：拉起守护程序本体。登录瞬间系统很忙时它可能晚 5～10 秒才起来
-       （实测 21:53:11 登录 → 21:53:18 才写出第一条日志），所以它只作兜底：若 `--chime` 还没播（比如 Run 键被禁用），
-       由它补播。`_logon_loop` 一进入就尝试播放，失败/默认音频设备未就绪时每 0.15s 重试（最长 20s），
-       不再有原来 0.5s 轮询 + 固定 sleep(0.8) 的 3 秒白等；日志记录“启动后 xx s / 登录后 xx s”。
+    Windows 根本不播 `WindowsLogon` 注册表项。
+  - 登录音时机（2027-01-01 第二次修正）：**“进入桌面”的权威时刻是会话解锁 / 登录通知**，不是 explorer 启动或计划任务。
+    实测 Win11 在 PIN 锁屏界面时 explorer 已经在后台启动（22:22:17 开机 → 22:22:30 explorer → 22:22:37 计划任务拉起守护），
+    旧逻辑按“explorer 启动不到 120s”判定刚登录，导致**还没输 PIN 就响了**。现在守护程序它自己的隐藏会话窗口注册
+    `WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)`，收到 `WM_WTSSESSION_CHANGE` 时：
+    - `WTS_SESSION_UNLOCK (0x8)`（输完 PIN 解锁）或 `WTS_SESSION_LOGON (0x20)`（无锁屏直接登录）→ **立即**播登录音；
+    - 轮询兜底：`OpenInputDesktop` 的桌面名从 `Winlogon`（登录/安全界面）切到 `Default`（用户桌面）的上升沿也触发；
+    - 同一次开机只播一次（`daemon.logon_marker` 记 `boot_time` 整数）：Win+L 锁屏再解锁不重复；若音频设备还没就绪，
+      每 0.15s 重试最长 20s。日志：`登录/解锁（WTS UNLOCK）→ 播放 voice__xxx__yuzu.wav（0.00s）`。
+    - 守护程序由计划任务的登录触发器在进入锁屏/登录界面时就已拉起（本次实测 22:22:37），用户输 PIN 时它已在监听，
+      因此延迟只剩系统发出解锁通知到播放的毫秒级。
   - 关机音被切断的根因：系统在注销时**异步**播 `WindowsLogoff`，放一半会话就被结束。现在守护程序持有一个隐藏的顶层窗口，
     在 `WM_ENDSESSION` 里**同步**播放（`PlaySound` 阻塞到播完才返回，系统会等它处理完消息再继续），告别音 1 秒多，远在系统
     给应用的宽限期内。
   - 因此 `WindowsLogon` / `WindowsLogoff` 两个注册表事件改为静音（避免双重播放），随机模式下这两个音也每次真随机。
-- **保活：计划任务 + HKCU Run 快速通道**（`--install` / `daemon autostart`，任务名 `YuzuSoftSoundDaemon`）：
+  - 已废弃的做法（留作记录）：HKCU Run + `--chime` 快速通道（Run 键在 Win11 的 PIN 界面阶段不执行，实测未运行；已从 CLI 与
+    `install_autostart` 移除并清掉 Run 键）。
+- **保活：计划任务**（`--install` / `daemon autostart`，任务名 `YuzuSoftSoundDaemon`）：
   登录触发器（立即，不延迟）+ 每 5 分钟看门狗（已在运行则由命名互斥量直接静默退出）+ 崩溃后 1 分钟内自动重启（最多 999 次）
-  + 不限制运行时长（默认 72 小时会被 Task Scheduler 停掉）+ 电池模式也运行；另在 HKCU Run 写一条带 `--chime` 的同一脚本
-  用于登录音抢时间（它自己会因单实例/已播标记立即退出，不影响正常守护）。
+  + 不限制运行时长（默认 72 小时会被 Task Scheduler 停掉）+ 电池模式也运行。
   **“停止守护程序”会同时暂停计划任务**（否则 1～5 分钟内会被拉起来），“启动”会重新启用；管理器状态栏显示
-  “自启：计划任务·已启用+快速登录音 / 计划任务·已停用”。
+  “自启：计划任务·已启用 / 计划任务·已停用”。
 - **已静音的 11 个注册表事件**（`silent: true`）：Close、Open、
   `MenuCommand`、`SystemAsterisk`、`SystemNotification`（见下），
   `Minimize`、`Maximize`、`RestoreUp`、`RestoreDown`（见上），

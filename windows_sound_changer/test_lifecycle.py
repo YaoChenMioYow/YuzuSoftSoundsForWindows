@@ -76,54 +76,50 @@ try:
 finally:
     winsound.PlaySound = orig_ps
 
-# 3) 登录音：登录后不久启动 → 立即播放（同步 winsound），同一次登录只播一次；--chime 与守护程序互斥
-marker, started = dm.shell_info()
-check("shell_info 返回本会话 explorer 信息", bool(marker) and started is not None and time.time() - started > dm.LOGON_WINDOW, (marker, int(time.time() - started) if started else None))
-orig_si = dm.shell_info
-dm.shell_info = lambda: ("test-marker", time.time() - 5)
+# 3) 登录音：WTS 会话解锁/登录通知 → 立即播放一次；一次开机只播一次；不依赖 explorer 创建时间
 logon_calls = []
 orig_ps2 = winsound.PlaySound
 winsound.PlaySound = lambda path, flags: logon_calls.append((Path(path).name, flags))
 dm.LOGON_MARKER.unlink(missing_ok=True)
-orig_finish = dm.finish_logon_play
-def fake_finish(m): dm.LOGON_MARKER.write_text(m, encoding="utf-8")
-dm.finish_logon_play = fake_finish
+orig_claim = dm.logon_played_this_boot
 try:
-    t0 = time.time()
-    d._logon_loop()
-    elapsed = time.time() - t0
-    check("登录后不久启动 → 立即播放一次登录音（无固定等待）", [c[0] for c in logon_calls] == ["voice__murasame__yuzu.wav"] and elapsed < 1.5, (logon_calls, round(elapsed, 2)))
-    check("播放后写入登录标记", dm.LOGON_MARKER.read_text(encoding="utf-8") == "test-marker")
-    d._logon_loop()
-    check("同一次登录再跑不重复播", len(logon_calls) == 1)
-    # --chime 快速通道：已播过 → 不播
-    logon_calls.clear()
-    dm.play_logon_chime_fast()
-    check("--chime 在已播过后不再播（marker 互斥）", len(logon_calls) == 0)
-    # --chime 先播：守护程序随后不应再播
+    check("会话通知常量正确", dm.WM_WTSSESSION_CHANGE == 0x2B1 and dm.WTS_SESSION_UNLOCK == 8 and dm.WTS_SESSION_LOGON == 0x20)
+    # 未登录时先收到 LOCK 不播
+    d._on_session_change(dm.WTS_SESSION_LOCK)
+    check("锁屏通知不播登录音", len(logon_calls) == 0)
+    # 输完 PIN：UNLOCK → 立即播
+    t0 = time.time(); d._on_session_change(dm.WTS_SESSION_UNLOCK); el = time.time() - t0
+    check("WTS_SESSION_UNLOCK → 立即播放一次登录音", [c[0] for c in logon_calls] == ["voice__murasame__yuzu.wav"] and el < 1.5, (logon_calls, round(el, 2)))
+    check("播放后写登录标记（本次开机）", dm.LOGON_MARKER.read_text(encoding="utf-8").strip() == dm.boot_id())
+    # 再次 UNLOCK（Win+L 解锁）/ LOGON → 不重复
+    d._on_session_change(dm.WTS_SESSION_UNLOCK); d._on_session_change(dm.WTS_SESSION_LOGON)
+    check("同一次开机再次解锁/登录不重复播", len(logon_calls) == 1, logon_calls)
+    # 桌面切换兜底：marker 清掉后，Winlogon→Default 边沿触发
+    dm.LOGON_MARKER.unlink(missing_ok=True); logon_calls.clear()
+    d._last_desktop = "Winlogon"
+    orig_desk = dm.input_desktop_name
+    dm.input_desktop_name = lambda: "Default"
+    d._check_desktop_unlock()
+    check("桌面切换 Winlogon→Default 兜底触发登录音", [c[0] for c in logon_calls] == ["voice__murasame__yuzu.wav"], logon_calls)
+    # 已播过后再切换不重复
+    logon_calls.clear(); d._last_desktop = "Winlogon"; d._check_desktop_unlock()
+    check("已播过后桌面切换不再播", len(logon_calls) == 0)
+    # Default 持续不变不触发
+    dm.LOGON_MARKER.unlink(missing_ok=True); logon_calls.clear()
+    d._last_desktop = "Default"; d._check_desktop_unlock(); d._check_desktop_unlock()
+    check("桌面名不变不触发", len(logon_calls) == 0)
+    dm.input_desktop_name = orig_desk
+    # 触发器停用不播
+    trig = d._find_trigger("logon"); trig["enabled"] = False
+    dm.LOGON_MARKER.unlink(missing_ok=True); logon_calls.clear()
+    d._on_session_change(dm.WTS_SESSION_UNLOCK)
+    check("logon 触发器停用 → 不播", len(logon_calls) == 0)
+    trig["enabled"] = True
+    # 真实桌面名：当前已解锁，应为 Default（验证 OpenInputDesktop 可用）
     dm.LOGON_MARKER.unlink(missing_ok=True)
-    dm.play_logon_chime_fast()
-    check("--chime 快速通道播放登录音并写标记", [c[0] for c in logon_calls] == ["voice__murasame__yuzu.wav"] and dm.LOGON_MARKER.read_text(encoding="utf-8") == "test-marker", logon_calls)
-    logon_calls.clear(); d._logon_loop()
-    check("--chime 已播 → 守护程序不再播", len(logon_calls) == 0)
-    # pending 残留：另一个进程正在播 → 不抢
-    dm.LOGON_MARKER.write_text("test-marker:pending", encoding="utf-8")
-    d._logon_loop()
-    check("标记为 pending（另一进程正在播）→ 不重复播", len(logon_calls) == 0)
-    # 陈旧的 pending（>30s）→ 允许接管
-    import os as _os
-    old = time.time() - 60
-    _os.utime(dm.LOGON_MARKER, (old, old))
-    d._logon_loop()
-    check("陈旧 pending（>30s）→ 接管并播放", len(logon_calls) == 1 and dm.LOGON_MARKER.read_text(encoding="utf-8") == "test-marker", logon_calls)
-    dm.shell_info = lambda: ("other", time.time() - 1000)
-    logon_calls.clear(); dm.LOGON_MARKER.unlink(missing_ok=True); d._logon_loop()
-    check("不是刚登录（手动重启守护程序）→ 不播登录音", not logon_calls)
-    dm.play_logon_chime_fast()
-    check("不是刚登录时 --chime 也不播", not logon_calls)
+    print("input_desktop_name now:", orig_desk())
+    check("input_desktop_name 当前为 Default（已解锁）", orig_desk() == "Default", orig_desk())
 finally:
-    dm.shell_info = orig_si
-    dm.finish_logon_play = orig_finish
     winsound.PlaySound = orig_ps2
     dm.LOGON_MARKER.unlink(missing_ok=True)
 

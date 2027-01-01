@@ -61,13 +61,23 @@ START_MENU_HOSTS = {"startmenuexperiencehost.exe", "shellexperiencehost.exe"}
 START_MENU_TITLES = ("开始", "Start")     # 轮询兜底用 FindWindow 按类名 + 标题找；标题随系统语言
 WM_QUERYENDSESSION = 0x0011
 WM_ENDSESSION = 0x0016
+WM_WTSSESSION_CHANGE = 0x02B1             # WTS 会话状态变化（锁屏 / 解锁 / 登录 / 注销）
+WTS_SESSION_LOCK = 0x7
+WTS_SESSION_UNLOCK = 0x8                  # 用户解锁会话（输完 PIN 进入桌面）→ 播登录音
+WTS_SESSION_LOGON = 0x20                  # 会话登录（无锁屏直接进桌面时）→ 播登录音
+WTS_SESSION_LOGOFF = 0x21
+NOTIFY_FOR_THIS_SESSION = 0
 MUTEX_NAME = "Local\\YuzuSoftSoundDaemon.SingleInstance"
-TASK_NAME = "YuzuSoftSoundDaemon"          # 计划任务名（取代 HKCU Run）
+TASK_NAME = "YuzuSoftSoundDaemon"          # 计划任务名（登录时拉起、崩溃重启、看门狗）
 LOGON_MARKER = BASE_DIR / "daemon.logon_marker"
-LOGON_WINDOW = 120                         # 守护程序启动时距本次登录（shell 启动）不超过这么多秒 → 视为登录
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+wtsapi32 = ctypes.WinDLL("wtsapi32", use_last_error=True)
+wtsapi32.WTSRegisterSessionNotification.restype = wt.BOOL
+wtsapi32.WTSRegisterSessionNotification.argtypes = [wt.HWND, wt.DWORD]
+wtsapi32.WTSUnRegisterSessionNotification.restype = wt.BOOL
+wtsapi32.WTSUnRegisterSessionNotification.argtypes = [wt.HWND]
 
 WinEventProc = ctypes.WINFUNCTYPE(None, wt.HANDLE, wt.DWORD, wt.HWND, wt.LONG, wt.LONG, wt.DWORD, wt.DWORD)
 
@@ -283,85 +293,52 @@ def find_start_menu_window():
     return None
 
 
-def shell_info():
-    """本会话里 explorer.exe（登录时启动的 shell）的信息：(标识 'pid:create_time', 启动时间戳)；拿不到返回 (None, None)。"""
+def boot_id() -> str:
+    """本次开机 + 登录的唯一标识：一次开机只播一次登录音（用开机时间 + 当前 explorer 创建时间）。
+    注意：不能用 explorer 创建时间判断“是否刚登录”——Win11 在 PIN 锁屏界面时 explorer 已经在后台启动，
+    真要判断“进入桌面”只能靠 WTS_SESSION_UNLOCK / WTS_SESSION_LOGON（见 Daemon._on_session_change）。"""
     try:
         import psutil
-        my_sid = wt.DWORD(0)
-        kernel32.ProcessIdToSessionId(wt.DWORD(os.getpid()), ctypes.byref(my_sid))
-        best = None
-        for p in psutil.process_iter(["name", "create_time", "pid"]):
-            if (p.info["name"] or "").lower() != "explorer.exe":
-                continue
-            sid = wt.DWORD(0)
-            kernel32.ProcessIdToSessionId(wt.DWORD(p.info["pid"]), ctypes.byref(sid))
-            if sid.value != my_sid.value:
-                continue
-            if best is None or p.info["create_time"] < best[1]:
-                best = (p.info["pid"], p.info["create_time"])
-        if best is None:
-            return None, None
-        return f"{best[0]}:{int(best[1])}", float(best[1])
+        return str(int(psutil.boot_time()))
     except Exception:
-        return None, None
+        return str(int(time.time() // 3600))
 
 
-def wait_audio_ready(timeout: float) -> None:
-    """开机登录时音频设备可能还没就绪：轮询默认播放设备直到可用（pycaw 不可用时退化为固定等待）。"""
+def logon_played_this_boot() -> bool:
     try:
-        from pycaw.pycaw import AudioUtilities
-    except Exception:
-        time.sleep(3.0)
-        return
-    t0 = time.time()
-    while time.time() - t0 < timeout:
+        return LOGON_MARKER.read_text(encoding="utf-8").strip() == boot_id()
+    except OSError:
+        return False
+
+
+def mark_logon_played() -> None:
+    try:
+        LOGON_MARKER.write_text(boot_id(), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def input_desktop_name() -> str:
+    """当前输入桌面名：正常桌面是 "Default"，登录/安全界面是 "Winlogon"。轮询兜底用。"""
+    user32.OpenInputDesktop.restype = wt.HANDLE
+    user32.OpenInputDesktop.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    user32.CloseDesktop.restype = wt.BOOL
+    user32.CloseDesktop.argtypes = [wt.HANDLE]
+    user32.GetUserObjectInformationW.restype = wt.BOOL
+    user32.GetUserObjectInformationW.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD)]
+    try:
+        h = user32.OpenInputDesktop(0, False, 0x0001)      # DESKTOP_READOBJECTS
+        if not h:
+            return ""
         try:
-            AudioUtilities.GetSpeakers()
-            return
-        except Exception:
-            time.sleep(0.5)
-
-
-def _logon_played(marker: str) -> bool:
-    try:
-        return LOGON_MARKER.read_text(encoding="utf-8").strip() == marker
-    except OSError:
-        return False
-
-
-def claim_logon_play(marker: str) -> bool:
-    """同一次登录的登录音只由一个进程播：--chime 快速通道与守护程序用原子文件标记互斥。
-    返回 True 表示“我来播”；False 表示已经播过或另一个进程正在播。"""
-    try:
-        fd = os.open(str(LOGON_MARKER), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        os.write(fd, (marker + ":pending").encode("utf-8"))
-        os.close(fd)
-        return True
-    except FileExistsError:
-        pass
-    except OSError:
-        return True                 # 文件系统异常时直接播，避免静默失败
-    try:
-        content = LOGON_MARKER.read_text(encoding="utf-8").strip()
-        age = time.time() - LOGON_MARKER.stat().st_mtime
-    except OSError:
-        return False
-    if content == marker:
-        return False                # 已播过
-    if content == marker + ":pending" and age < 30:
-        return False                # 另一个进程正在播
-    try:
-        LOGON_MARKER.write_text(marker + ":pending", encoding="utf-8")
-        return True
-    except OSError:
-        return False
-
-
-def finish_logon_play(marker: str) -> None:
-    try:
-        LOGON_MARKER.write_text(marker, encoding="utf-8")
-    except OSError:
-        pass
+            buf = ctypes.create_unicode_buffer(256)
+            need = wt.DWORD(0)
+            ok = user32.GetUserObjectInformationW(h, 2, buf, ctypes.sizeof(buf), ctypes.byref(need))   # UOI_NAME
+            return buf.value if ok else ""
+        finally:
+            user32.CloseDesktop(h)
+    except Exception:
+        return ""
 
 
 def acquire_single_instance():
@@ -613,6 +590,9 @@ class Daemon:
         self._session_hwnd = None
         self._wndproc = WNDPROC(self._wndproc_cb)
         self._mutex = None
+        # 登录 / 解锁去重：一次开机只播一次登录音；WTS 解锁通知与轮询兜底共用
+        self._logon_lock = threading.Lock()
+        self._last_desktop = None
 
     # ---------------- 方案加载（支持热重载与随机角色） ----------------
     def _load_scheme(self) -> None:
@@ -772,6 +752,7 @@ class Daemon:
                 self._check_foreground(fg)
                 self._check_zoom(fg)
                 self._check_start_menu()
+                self._check_desktop_unlock()
             except Exception:
                 pass
             if time.time() - last_mtime_check > 2.0:
@@ -823,9 +804,53 @@ class Daemon:
                 if wparam:
                     self._on_session_end()
                 return 0
+            if msg == WM_WTSSESSION_CHANGE:
+                self._on_session_change(wparam)
+                return 0
         except Exception as ex:
             log(f"session wndproc error: {ex}")
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _on_session_change(self, wparam) -> None:
+        """WTS 会话状态变化：用户输完 PIN 解锁（WTS_SESSION_UNLOCK）或无锁屏直接登录（WTS_SESSION_LOGON）
+        → 立即播登录音。这是“进入桌面”的权威时刻（explorer 在锁屏界面时就已启动，不能拿它判断）。"""
+        if wparam in (WTS_SESSION_UNLOCK, WTS_SESSION_LOGON):
+            self._play_logon(f"WTS {'UNLOCK' if wparam == WTS_SESSION_UNLOCK else 'LOGON'}")
+        elif wparam == WTS_SESSION_LOCK:
+            log("会话锁定（锁屏）")
+
+    def _check_desktop_unlock(self) -> None:
+        """轮询兜底：输入桌面从 Winlogon（登录/安全界面）切换到 Default（用户桌面）的上升沿。
+        WTS 通知万一没收到（注册失败等）时仍能触发；正常由 _on_session_change 立刻播放。"""
+        name = input_desktop_name()
+        prev = self._last_desktop
+        self._last_desktop = name
+        if prev == "Winlogon" and name == "Default":
+            self._play_logon("桌面切换 Winlogon→Default")
+
+    def _play_logon(self, source: str) -> None:
+        """播登录音：一次开机只播一次（marker 记录 boot_id）；放不出来时每 0.15s 重试，最长 20s。"""
+        trig = self._find_trigger("logon")
+        if not trig or trig.get("enabled") is False:
+            return
+        with self._logon_lock:
+            if logon_played_this_boot():
+                return
+            mark_logon_played()             # 先占位（重入/并发只播一次）
+        wav = self._trigger_wav("logon")
+        if wav is None or not wav.exists():
+            log(f"登录音 WAV 不存在: {wav}")
+            return
+        import winsound
+        t0 = time.time()
+        while time.time() - t0 < 20.0:
+            try:
+                winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+                log(f"登录/解锁（{source}）→ 播放 {wav.name}（{time.time() - t0:.2f}s）")
+                return
+            except Exception:
+                time.sleep(0.15)           # 默认音频设备还没就绪，稍后重试
+        log(f"登录音：20s 内音频设备未就绪，放弃播放（{source}）")
 
     def _on_session_end(self) -> None:
         trig = self._find_trigger("logoff")
@@ -838,44 +863,6 @@ class Daemon:
         import winsound
         log(f"会话结束（关机 / 注销）→ 同步播放 {wav.name}")
         winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_NODEFAULT)   # 同步，播完才返回
-
-    def _logon_loop(self) -> None:
-        """守护程序刚启动：若是登录后不久（计划任务登录触发器拉起），尽早播登录音。同一次登录只播一次。
-
-        延迟优化（2027-01-01）：原先先 wait_audio_ready 轮询（0.5s 一步）再固定 sleep(0.8) 才播，
-        登录后到出声要 3 秒多。现在一进入就尝试播放，放不出来或设备没就绪才每 0.15s 重试（最长 20s），
-        设备就绪的瞬间就出声；日志里记下启动到出声的耗时。与 HKCU Run 的 --chime 快速通道用原子标记互斥。"""
-        try:
-            trig = self._find_trigger("logon")
-            if not trig or trig.get("enabled") is False:
-                return
-            marker, shell_started = shell_info()
-            if not marker or shell_started is None or time.time() - shell_started > LOGON_WINDOW:
-                return                  # 不是刚登录（手动重启 / 看门狗重启）
-            if not claim_logon_play(marker):
-                return                  # 这次登录已经播过（或 --chime 正在播）
-            t0 = time.time()
-            wav = self._trigger_wav("logon")
-            if wav is None or not wav.exists():
-                log(f"登录音 WAV 不存在: {wav}")
-                finish_logon_play(marker)
-                return
-            import winsound
-            played = False
-            while time.time() - t0 < 20.0:
-                try:
-                    winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_NODEFAULT)
-                    played = True
-                    break
-                except Exception:
-                    time.sleep(0.15)        # 默认音频设备还没就绪，稍后重试
-            finish_logon_play(marker)
-            if played:
-                log(f"登录 → 播放 {wav.name}（启动后 {time.time() - t0:.2f}s，登录后 {time.time() - shell_started:.1f}s）")
-            else:
-                log("登录音：20s 内默认音频设备仍未就绪，放弃播放")
-        except Exception as ex:
-            log(f"logon error: {ex}")
 
     # ---------------- 最小化 / 最大化 / 还原 ----------------
     # 注册表的 Minimize / Maximize / RestoreUp / RestoreDown 只在程序走 WM_SYSCOMMAND 路径时才发声
@@ -964,9 +951,13 @@ class Daemon:
             self._session_hwnd = create_session_window(self._wndproc)
         except Exception as ex:
             log(f"会话窗口创建失败（关机音将不可用）: {ex}")
+        if self._session_hwnd:
+            if wtsapi32.WTSRegisterSessionNotification(self._session_hwnd, NOTIFY_FOR_THIS_SESSION):
+                log("WTS 会话通知已注册（解锁 → 登录音）")
+            else:
+                log(f"WTSRegisterSessionNotification 失败: {ctypes.get_last_error()}")
         self.install_hooks()
-        threading.Thread(target=self._logon_loop, daemon=True).start()
-        # 前台轮询兜底（UWP 子窗口晚挂上的情况）；同时轮询开始菜单 / 前台窗口最大化状态
+        # 前台轮询兜底（UWP 子窗口晚挂上的情况）；同时轮询开始菜单 / 前台窗口最大化状态 / 桌面切换
         threading.Thread(target=self._foreground_poll_loop, daemon=True).start()
         if self.exit_merger and self._exit_trigger:
             self._exit_watcher = ProcessExitWatcher(self._on_process_exit, self.exit_merger)
@@ -980,6 +971,11 @@ class Daemon:
         finally:
             for h in self._hooks:
                 user32.UnhookWinEvent(h)
+            if self._session_hwnd:
+                try:
+                    wtsapi32.WTSUnRegisterSessionNotification(self._session_hwnd)
+                except Exception:
+                    pass
             try:
                 PID_FILE.unlink()
             except Exception:
@@ -1132,15 +1128,11 @@ def remove_run_key(quiet: bool = False) -> None:
         pass
 
 
-def winreg_create_run(chime: bool = True):
-    """HKCU Run：explorer 启动时立即执行。默认写 --chime 快速通道（登录音抢时间，约 0.2s 出声）；
-    守护程序本体仍由计划任务启动（有崩溃重启和看门狗）。单实例 + marker 保证两者不重复播放。"""
+def winreg_create_run():
+    """旧版兼容：写 HKCU Run 的守护启动命令（现在只用计划任务；保留供回退用）。"""
     import winreg
     k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY)
-    cmd = autostart_command()
-    if chime:
-        cmd += " --chime"
-    winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, cmd)
+    winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, autostart_command())
     return k
 
 
@@ -1154,8 +1146,8 @@ def run_key_value() -> str | None:
 
 
 def install_autostart() -> bool:
-    """安装自启：计划任务（登录即启动、崩溃重启、看门狗、无运行时长上限）+ HKCU Run 的 --chime 快速通道
-    （explorer 启动时立刻抢播登录音；计划任务在登录高压时可能晚 5~10 秒才启动）。"""
+    """安装自启：计划任务（登录界面阶段即启动、崩溃重启、看门狗、无运行时长上限），登录音由守护程序
+    监听 WTS_SESSION_UNLOCK/LOGON 即时播放。HKCU Run 的旧 --chime 通道已废弃，这里顺手清掉。"""
     exe, args = autostart_command_parts()
     xml_path = BASE_DIR / "daemon_task.xml"
     xml_path.write_text(task_xml(exe, args), encoding="utf-16")
@@ -1163,12 +1155,11 @@ def install_autostart() -> bool:
     if rc != 0:
         print(f"[自启] 计划任务创建失败（rc={rc}）: {out.strip()}")
         print("[自启] 回退到 HKCU Run 方式")
-        winreg_create_run(chime=False)
+        winreg_create_run()
         print(f"[自启] 已写入 HKCU Run：{autostart_command()}")
         return False
-    winreg_create_run(chime=True)
-    print(f"[自启] 已创建计划任务 {TASK_NAME}：登录即启动、崩溃 1 分钟内重启、每 5 分钟看门狗、无运行时长上限")
-    print(f"[自启] 已写入 HKCU Run 快速登录音通道：{run_key_value()}")
+    remove_run_key(quiet=True)
+    print(f"[自启] 已创建计划任务 {TASK_NAME}：登录界面即启动、崩溃 1 分钟内重启、每 5 分钟看门狗、无运行时长上限")
     return True
 
 
@@ -1181,12 +1172,9 @@ def remove_autostart() -> None:
 
 
 def autostart_status() -> str:
-    """'计划任务·已启用' / '计划任务·已停用' / 'HKCU Run' / '未设置'（任务启用且有 Run 快速通道时加 +快速登录音）。"""
+    """'计划任务·已启用' / '计划任务·已停用' / 'HKCU Run' / '未设置'。"""
     if task_installed():
-        base = "计划任务·已启用" if task_enabled() else "计划任务·已停用"
-        if task_enabled() and (run_key_value() or "").strip().endswith("--chime"):
-            base += "+快速登录音"
-        return base
+        return "计划任务·已启用" if task_enabled() else "计划任务·已停用"
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
@@ -1234,60 +1222,14 @@ def is_running() -> bool:
     return str(pid) in out
 
 
-def play_logon_chime_fast() -> int:
-    """登录瞬间的快速通道（HKCU Run 启动的 --chime 子进程，比计划任务更早）：只做“检查是不是刚登录 + 播登录音”，
-    不装 hook、不启动 WMI，进程启动后约 0.2s 内出声。同一次登录靠原子标记与守护程序互相去重。"""
-    t0 = time.time()
-    try:
-        scheme = json.loads(SCHEME_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return 0
-    trig = next((t for t in scheme.get("triggers", []) if t.get("id") == "logon"), None)
-    if not trig or trig.get("enabled") is False:
-        return 0
-    marker, shell_started = shell_info()
-    if not marker or shell_started is None or time.time() - shell_started > LOGON_WINDOW:
-        return 0                        # 不是刚登录（Run 键被手动执行等）
-    if not claim_logon_play(marker):
-        return 0                        # 已经播过 / 另一个进程正在播
-    tag = trig.get("tag", "yuzu")
-    if scheme.get("mode") == "random":
-        import random as _random
-        pool = [c for c in (scheme.get("random_pool") or []) if c] or list(scheme.get("characters") or [])
-        _random.shuffle(pool)
-        wav = next((WAV_DIR / f"voice__{c}__{tag}.wav" for c in pool
-                    if (WAV_DIR / f"voice__{c}__{tag}.wav").exists()), None)
-    else:
-        wav = WAV_DIR / trig.get("wav_name", f"voice__{scheme.get('character', 'roka')}__{tag}.wav")
-    if wav is None or not wav.exists():
-        finish_logon_play(marker)
-        return 0
-    import winsound
-    try:
-        while time.time() - t0 < 20.0:
-            try:
-                winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_NODEFAULT)
-                break
-            except Exception:
-                time.sleep(0.15)
-    except Exception:
-        pass
-    finish_logon_play(marker)
-    log(f"登录 → 播放 {wav.name}（--chime 快速通道，启动后 {time.time() - t0:.2f}s，登录后 {time.time() - shell_started:.1f}s）")
-    return 0
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Frontground Trigger Sound Daemon (Roka system voice)")
     ap.add_argument("--debug", action="store_true")
-    ap.add_argument("--chime", action="store_true", help="仅快速播放登录音后退出（供 HKCU Run 登录早期启动）")
     ap.add_argument("--install", action="store_true")
     ap.add_argument("--remove-autostart", action="store_true")
     ap.add_argument("--stop", action="store_true")
     ap.add_argument("--status", action="store_true")
     args = ap.parse_args(argv)
-    if args.chime:
-        return play_logon_chime_fast()
     if args.install:
         install_autostart()
         return 0
