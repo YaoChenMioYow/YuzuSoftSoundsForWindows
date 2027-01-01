@@ -196,6 +196,8 @@ python win_sound_changer.py report     # 生成替换表单
        `OpenInputDesktop` 从 `Winlogon` 切到 `Default` 也做 100ms 轮询兜底；
     3. 用命名互斥量 `Local\YuzuSoftLogonChime` + `daemon.logon_marker`（判定：文件修改时间 >= 本次开机时间）
        与守护程序互斥，一次开机只播一次（Win+L 再解锁不重复）；写 `chime_helper.log`。
+    助手仅在**开机后 120 秒内启动**时才注册 WTS 并等待解锁（那才是登录触发）；看门狗每 5 分钟拉起的助手
+    （开机已超过 120 秒）只负责拉起守护程序后立刻退出——否则 Win+L 解锁会被看门狗助手误播。等待解锁最长 1 小时。
     为什么还要助手而不是守护程序自己监听：实测计划任务 22:33:47 触发、Python 守护程序 22:33:55 才起来
     （登录高压下 pythonw 冷启动要 ~8 秒），用户输 PIN 的解锁通知在它注册 WTS 之前就到了 → 漏播（“干脆不播放”）。
     助手启动 32ms 就拉起守护程序、自己 0.3 秒内已注册好 WTS，赶得上解锁瞬间。

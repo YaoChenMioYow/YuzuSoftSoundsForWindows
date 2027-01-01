@@ -271,7 +271,7 @@ static class YuzuLogonChime
                     if (lastDesktop == "Winlogon" && cur == "Default") Trigger("桌面切换 Winlogon→Default");
                     lastDesktop = cur;
                     // 超时：10 分钟还没等到解锁（例如看门狗重启、或用户长时间停在登录界面后助手被外部结束）就退出
-                    if ((DateTime.UtcNow - startUtc).TotalSeconds > 600) Exit();
+                    if ((DateTime.UtcNow - startUtc).TotalSeconds > 3600) Exit();
                     return IntPtr.Zero;
                 }
             case 0x0001:   // WM_CREATE
@@ -308,6 +308,12 @@ static class YuzuLogonChime
 
         if (Wavs.Count == 0) return 0;             // 没有配置登录音：只负责拉起守护程序
         if (PlayedThisBoot()) return 0;            // 本次开机已经播过（例如看门狗重启助手）
+        // 只有“开机后很短时间内启动”的助手才可能是登录触发的（任务登录触发器 × 看门狗每 5 分钟拉起的助手）；
+        // 看门狗重启的助手（开机已 >120s）只负责拉起守护程序，不能等解锁，否则 Win+L 解锁会误播。
+        if (GetTickCount64() > 120000UL)
+        {
+            return 0;
+        }
 
         try
         {
