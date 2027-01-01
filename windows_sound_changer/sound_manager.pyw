@@ -368,6 +368,10 @@ def apply_mode(mode: str, character: str | None = None, rotate_interval: int = 3
     prep = wsc.prepare(scheme, verbose=verbose)
     res = wsc.apply_scheme(scheme, verbose=verbose, no_prepare=True)
     save_state(mode, character, rotate_interval, pool)
+    try:                        # 登录音助手配置：候选 WAV 跟随当前角色 / 随机池
+        _load_daemon_module().write_logon_chime_ini(scheme)
+    except Exception as ex:
+        print(f"[管理器] 警告：写 logon_chime.ini 失败: {ex}")
     if verbose:
         if mode == "random":
             print(f"[管理器] 已切换到随机角色模式（随机池：{pool_label(pool)}；注册表每 {rotate_interval}s 轮换；触发器每次播放随机）")
@@ -408,19 +412,20 @@ def autostart_text() -> str:
 
 
 def start_daemon() -> bool:
+    """启用计划任务（看门狗保活），并直接拉起 pythonw 守护程序。
+    不通过 schtasks /run：任务动作是登录音助手 YuzuLogonChime.exe，手动启动没必要多拉一个助手进程。"""
     try:
         dm = _load_daemon_module()
-        if dm.start_via_task():          # 装了计划任务就交给 Task Scheduler 拉起（崩溃它会负责重启）
-            for _ in range(12):
-                time.sleep(0.5)
-                if daemon_running():
-                    return True
-            return False
+        if dm.task_installed():
+            dm.enable_task(True)
         cmd = dm.autostart_command()
         DETACHED_PROCESS, CREATE_NO_WINDOW = 0x00000008, 0x00000200
         subprocess.Popen(cmd, creationflags=DETACHED_PROCESS | CREATE_NO_WINDOW,
                          cwd=str(BASE_DIR), close_fds=True)
-        time.sleep(1.5)
+        for _ in range(20):
+            time.sleep(0.25)
+            if daemon_running():
+                return True
         return daemon_running()
     except Exception as ex:
         print(f"[守护] 启动失败: {ex}")

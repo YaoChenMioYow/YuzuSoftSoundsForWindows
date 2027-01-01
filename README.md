@@ -15,7 +15,8 @@
 - **随机角色模式** + **随机池**（只随机池内角色，池空 = 全部）：守护程序播放的触发音每次真随机；注册表事件由守护程序按间隔轮换
 - **后台守护程序**（`settings_sound_daemon.pyw`）
   - 打开 Windows 设置 / 记事本 / 开始菜单真正拉起（不是按了 Win 键就响）→ 对应角色语音（含 Win11 UWP 设置窗口的识别，上升沿 + 轮询兜底）
-  - 开机登录音 / 关机音由守护程序负责：登录音监听系统 `WM_WTSSESSION_CHANGE` 的 `WTS_SESSION_UNLOCK/LOGON`（输完 PIN 进入桌面那一刻立即播，
+  - 开机登录音 / 关机音由守护程序负责：登录音由计划任务启动的原生小助手 `YuzuLogonChime.exe` 监听系统 `WM_WTSSESSION_CHANGE`
+    的 `WTS_SESSION_UNLOCK/LOGON`（输完 PIN 进入桌面那一刻立即播，python 守护冷启动要 8 秒赶不上，助手毫秒级启动并拉起守护；
     explorer 在锁屏界面时就已启动不能当信号；OpenInputDesktop 从 Winlogon 切到 Default 做轮询兜底，一次开机只播一次）；
     关机时在 WM_ENDSESSION 里同步播完告别音再放手，不会被系统切断（本机“播放 Windows 启动声音”是关闭的，注册表方式根本不响）
   - 真实程序退出音，三层合并去重（同名 2.5s / 全局 1.5s / 无窗口后台进程过滤）

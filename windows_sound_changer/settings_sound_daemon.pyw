@@ -78,6 +78,12 @@ wtsapi32.WTSRegisterSessionNotification.restype = wt.BOOL
 wtsapi32.WTSRegisterSessionNotification.argtypes = [wt.HWND, wt.DWORD]
 wtsapi32.WTSUnRegisterSessionNotification.restype = wt.BOOL
 wtsapi32.WTSUnRegisterSessionNotification.argtypes = [wt.HWND]
+kernel32.CreateMutexW.restype = wt.HANDLE
+kernel32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
+kernel32.WaitForSingleObject.restype = wt.DWORD
+kernel32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+kernel32.ReleaseMutex.restype = wt.BOOL
+kernel32.ReleaseMutex.argtypes = [wt.HANDLE]
 
 WinEventProc = ctypes.WINFUNCTYPE(None, wt.HANDLE, wt.DWORD, wt.HWND, wt.LONG, wt.LONG, wt.DWORD, wt.DWORD)
 
@@ -305,9 +311,15 @@ def boot_id() -> str:
 
 
 def logon_played_this_boot() -> bool:
+    """本次开机是否已经播过登录音：daemon.logon_marker 的最后修改时间 >= 本次开机时间。
+    （登录音可能由原生助手 YuzuLogonChime.exe 播放并更新该文件，也可能由本守护程序播放；两者共用此判定。）"""
     try:
-        return LOGON_MARKER.read_text(encoding="utf-8").strip() == boot_id()
+        import psutil
+        boot = psutil.boot_time()
+        return LOGON_MARKER.stat().st_mtime >= boot - 2
     except OSError:
+        return False
+    except Exception:
         return False
 
 
@@ -316,6 +328,48 @@ def mark_logon_played() -> None:
         LOGON_MARKER.write_text(boot_id(), encoding="utf-8")
     except OSError:
         pass
+
+
+def logon_chime_ini_text(scheme: dict | None = None) -> str:
+    """logon_chime.ini：第 1 行 pythonw.exe，第 2 行 settings_sound_daemon.pyw，第 3 行起候选登录音 WAV
+    （随机模式列出随机池里各角色的 WAV，助手随机挑一条；固定模式一条）。"""
+    exe, args = autostart_command_parts()
+    script = args.strip('"')
+    lines = [exe, script]
+    if scheme:
+        trig = next((t for t in scheme.get("triggers", []) if t.get("id") == "logon"), None)
+        if trig and trig.get("enabled", True):
+            tag = trig.get("tag", "yuzu")
+            if scheme.get("mode") == "random":
+                pool = [c for c in (scheme.get("random_pool") or []) if c] or list(scheme.get("characters") or [])
+                for c in pool:
+                    lines.append(str(WAV_DIR / f"voice__{c}__{tag}.wav"))
+            elif trig.get("wav_name"):
+                lines.append(str(WAV_DIR / trig["wav_name"]))
+    return "\n".join(lines) + "\n"
+
+
+def write_logon_chime_ini(scheme: dict | None = None) -> Path:
+    p = BASE_DIR / "logon_chime.ini"
+    p.write_text(logon_chime_ini_text(scheme), encoding="utf-8")
+    return p
+
+
+def logon_chime_exe() -> Path:
+    """登录音原生助手（源码 logon_chime_helper.cs；缺失时尝试用 .NET Framework 的 csc.exe 现场编译）。"""
+    exe = BASE_DIR / "YuzuLogonChime.exe"
+    src = BASE_DIR / "logon_chime_helper.cs"
+    if exe.exists() or not src.exists():
+        return exe
+    csc = Path("C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+    if not csc.exists():
+        csc = Path("C:/Windows/Microsoft.NET/Framework/v4.0.30319/csc.exe")
+    if csc.exists():
+        rc, out = _run_quiet([str(csc), "-nologo", "-optimize+", "-target:winexe",
+                              f"-out:{exe}", str(src)])
+        if rc != 0:
+            print(f"[自启] 编译登录音助手失败: {out.strip()[:200]}")
+    return exe
 
 
 def input_desktop_name() -> str:
@@ -829,14 +883,29 @@ class Daemon:
             self._play_logon("桌面切换 Winlogon→Default")
 
     def _play_logon(self, source: str) -> None:
-        """播登录音：一次开机只播一次（marker 记录 boot_id）；放不出来时每 0.15s 重试，最长 20s。"""
+        """播登录音：一次开机只播一次；放不出来时每 0.15s 重试，最长 20s。
+        与原生助手 YuzuLogonChime.exe 共用命名互斥量 Local\\YuzuSoftLogonChime 与 daemon.logon_marker：
+        谁先抢到谁播，另一个看到 marker（本次开机）后直接返回，不会双播。"""
         trig = self._find_trigger("logon")
         if not trig or trig.get("enabled") is False:
             return
-        with self._logon_lock:
-            if logon_played_this_boot():
-                return
-            mark_logon_played()             # 先占位（重入/并发只播一次）
+        m = kernel32.CreateMutexW(None, False, "Local\\YuzuSoftLogonChime")
+        try:
+            if m:
+                r = kernel32.WaitForSingleObject(m, 0)
+                if r not in (0, 0x80):      # 助手正在播
+                    return
+            try:
+                with self._logon_lock:
+                    if logon_played_this_boot():
+                        return
+                    mark_logon_played()     # 先占位（重入/并发只播一次）
+            finally:
+                if m:
+                    kernel32.ReleaseMutex(m)
+        finally:
+            if m:
+                kernel32.CloseHandle(m)
         wav = self._trigger_wav("logon")
         if wav is None or not wav.exists():
             log(f"登录音 WAV 不存在: {wav}")
@@ -1146,9 +1215,22 @@ def run_key_value() -> str | None:
 
 
 def install_autostart() -> bool:
-    """安装自启：计划任务（登录界面阶段即启动、崩溃重启、看门狗、无运行时长上限），登录音由守护程序
-    监听 WTS_SESSION_UNLOCK/LOGON 即时播放。HKCU Run 的旧 --chime 通道已废弃，这里顺手清掉。"""
-    exe, args = autostart_command_parts()
+    """安装自启：计划任务（登录界面阶段即启动、看门狗、无运行时长上限）。
+    任务动作是原生助手 YuzuLogonChime.exe（毫秒级启动）：它立刻在后台拉起 pythonw 守护程序，
+    自己监听 WTS 解锁即时播登录音（pythonw 在登录高压期冷启动要 ~8 秒，赶不上解锁瞬间）。
+    助手不存在时回退为直接启动 pythonw。HKCU Run 的旧 --chime 通道已废弃，顺手清掉。"""
+    helper = logon_chime_exe()
+    if helper.exists():
+        try:
+            scheme = json.loads(SCHEME_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            scheme = None
+        ini = write_logon_chime_ini(scheme)
+        exe, args = str(helper), ""
+        print(f"[自启] 快速登录音助手：{helper.name}（配置 {ini.name}，候选 WAV {max(0, len(ini.read_text(encoding='utf-8').splitlines()) - 2)} 条）")
+    else:
+        print("[自启] 未找到 YuzuLogonChime.exe，任务直接启动 pythonw（登录音可能晚几秒）")
+        exe, args = autostart_command_parts()
     xml_path = BASE_DIR / "daemon_task.xml"
     xml_path.write_text(task_xml(exe, args), encoding="utf-16")
     rc, out = _schtasks("/create", "/tn", TASK_NAME, "/xml", str(xml_path), "/f")
@@ -1159,7 +1241,7 @@ def install_autostart() -> bool:
         print(f"[自启] 已写入 HKCU Run：{autostart_command()}")
         return False
     remove_run_key(quiet=True)
-    print(f"[自启] 已创建计划任务 {TASK_NAME}：登录界面即启动、崩溃 1 分钟内重启、每 5 分钟看门狗、无运行时长上限")
+    print(f"[自启] 已创建计划任务 {TASK_NAME}：登录界面即启动、每 5 分钟看门狗、无运行时长上限")
     return True
 
 
@@ -1195,6 +1277,7 @@ def start_via_task() -> bool:
 def stop_running() -> bool:
     """停止守护程序，并暂停计划任务（否则看门狗 / 崩溃重启会在 1～5 分钟内把它拉起来）。"""
     enable_task(False)
+    _run_quiet(["taskkill", "/IM", "YuzuLogonChime.exe", "/F"])
     if not PID_FILE.exists():
         return False
     try:

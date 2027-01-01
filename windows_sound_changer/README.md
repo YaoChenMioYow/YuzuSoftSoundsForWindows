@@ -188,16 +188,22 @@ python win_sound_changer.py report     # 生成替换表单
 - **登录 / 关机音由守护程序负责，而不是注册表**（触发器 `logon` / `logoff`）：
   - 开机音不响的根因：本机“播放 Windows 启动声音”是关闭的（`HKLM\...\LogonUI\BootAnimation\DisableStartupSound=1`），
     Windows 根本不播 `WindowsLogon` 注册表项。
-  - 登录音时机（2027-01-01 第二次修正）：**“进入桌面”的权威时刻是会话解锁 / 登录通知**，不是 explorer 启动或计划任务。
-    实测 Win11 在 PIN 锁屏界面时 explorer 已经在后台启动（22:22:17 开机 → 22:22:30 explorer → 22:22:37 计划任务拉起守护），
-    旧逻辑按“explorer 启动不到 120s”判定刚登录，导致**还没输 PIN 就响了**。现在守护程序它自己的隐藏会话窗口注册
-    `WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)`，收到 `WM_WTSSESSION_CHANGE` 时：
-    - `WTS_SESSION_UNLOCK (0x8)`（输完 PIN 解锁）或 `WTS_SESSION_LOGON (0x20)`（无锁屏直接登录）→ **立即**播登录音；
-    - 轮询兜底：`OpenInputDesktop` 的桌面名从 `Winlogon`（登录/安全界面）切到 `Default`（用户桌面）的上升沿也触发；
-    - 同一次开机只播一次（`daemon.logon_marker` 记 `boot_time` 整数）：Win+L 锁屏再解锁不重复；若音频设备还没就绪，
-      每 0.15s 重试最长 20s。日志：`登录/解锁（WTS UNLOCK）→ 播放 voice__xxx__yuzu.wav（0.00s）`。
-    - 守护程序由计划任务的登录触发器在进入锁屏/登录界面时就已拉起（本次实测 22:22:37），用户输 PIN 时它已在监听，
-      因此延迟只剩系统发出解锁通知到播放的毫秒级。
+  - 登录音时机（2027-01-01 第三次修正，最终方案）：**计划任务的动作是原生 C# 小助手 `YuzuLogonChime.exe`**（毫秒级启动，
+    源码 `logon_chime_helper.cs`，与仓库一起分发）。它一启动就：
+    1. 立即在后台拉起 `pythonw` 守护程序（其余功能照旧由守护程序负责）；
+    2. 自己注册 `WTSRegisterSessionNotification`，收到 `WM_WTSSESSION_CHANGE` 的 `WTS_SESSION_UNLOCK (0x8)`（输完 PIN 解锁）
+       或 `WTS_SESSION_LOGON (0x20)`（无锁屏直接登录）→ 立刻用 `winmm PlaySound` 同步播登录音（设备未就绪每 150ms 重试，最长 20s）；
+       `OpenInputDesktop` 从 `Winlogon` 切到 `Default` 也做 100ms 轮询兜底；
+    3. 用命名互斥量 `Local\YuzuSoftLogonChime` + `daemon.logon_marker`（判定：文件修改时间 >= 本次开机时间）
+       与守护程序互斥，一次开机只播一次（Win+L 再解锁不重复）；写 `chime_helper.log`。
+    为什么还要助手而不是守护程序自己监听：实测计划任务 22:33:47 触发、Python 守护程序 22:33:55 才起来
+    （登录高压下 pythonw 冷启动要 ~8 秒），用户输 PIN 的解锁通知在它注册 WTS 之前就到了 → 漏播（“干脆不播放”）。
+    助手启动 32ms 就拉起守护程序、自己 0.3 秒内已注册好 WTS，赶得上解锁瞬间。
+    除此之外守护程序自己仍保留 WTS 监听 + 桌面切换兜底（助手不存在或失败时由它补播）。
+    - 已修正的两次错误时机（留作记录）：① 按 explorer 创建时间判定“刚登录”——Win11 在 PIN 锁屏界面时 explorer 已在后台启动
+      （22:22:30），导致输 PIN 前就响；② 少用 WTS 但 python 启动太慢，解锁通知到了还没注册，干脆不响。
+    - 配置：`logon_chime.ini`（第 1 行 pythonw.exe，第 2 行 settings_sound_daemon.pyw，第 3 行起候选登录音 WAV；
+      随机模式列出随机池各角色的 yuzu WAV，助手随机挑一条）。`install_autostart` / 管理器“应用”时会按当前角色重写该文件。
   - 关机音被切断的根因：系统在注销时**异步**播 `WindowsLogoff`，放一半会话就被结束。现在守护程序持有一个隐藏的顶层窗口，
     在 `WM_ENDSESSION` 里**同步**播放（`PlaySound` 阻塞到播完才返回，系统会等它处理完消息再继续），告别音 1 秒多，远在系统
     给应用的宽限期内。
