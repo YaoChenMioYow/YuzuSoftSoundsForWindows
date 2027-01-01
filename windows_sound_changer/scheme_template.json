@@ -87,7 +87,8 @@
       "key": ".Default/Maximize",
       "title_zh": "最大化",
       "source": "se/【システム】切替１.ogg",
-      "why": "窗口最大化 → 游戏切换音【システム】切替１"
+      "why": "窗口最大化 → 游戏切换音【システム】切替１ ⚠️ 注册表 .Default\\Maximize 只在程序走 WM_SYSCOMMAND 路径时才发声（Chrome 系会响，微信等自绘标题栏直接 ShowWindow 的不响），已静音；改由守护程序按系统 WinEvent 统一播放（见 triggers → maximize）。",
+      "silent": true
     },
     {
       "key": ".Default/MenuCommand",
@@ -112,7 +113,8 @@
       "key": ".Default/Minimize",
       "title_zh": "最小化",
       "source": "se/【システム】切替２.ogg",
-      "why": "窗口最小化 → 游戏切换音【システム】切替２"
+      "why": "窗口最小化 → 游戏切换音【システム】切替２ ⚠️ 注册表 .Default\\Minimize 只在程序走 WM_SYSCOMMAND 路径时才发声（Chrome 系会响，微信等自绘标题栏直接 ShowWindow 的不响），已静音；改由守护程序按系统 WinEvent 统一播放（见 triggers → minimize）。",
+      "silent": true
     },
     {
       "key": ".Default/Notification.Default",
@@ -293,13 +295,15 @@
       "key": ".Default/RestoreDown",
       "title_zh": "向下还原",
       "source": "se/【システム】カーソル１.ogg",
-      "why": "向下还原 → 游戏光标音【システム】カーソル１"
+      "why": "向下还原 → 游戏光标音【システム】カーソル１ ⚠️ 注册表 .Default\\RestoreDown 只在程序走 WM_SYSCOMMAND 路径时才发声（Chrome 系会响，微信等自绘标题栏直接 ShowWindow 的不响），已静音；改由守护程序按系统 WinEvent 统一播放（见 triggers → restore）。",
+      "silent": true
     },
     {
       "key": ".Default/RestoreUp",
       "title_zh": "向上还原",
       "source": "se/【システム】カーソル１.ogg",
-      "why": "向上还原 → 游戏光标音【システム】カーソル１"
+      "why": "向上还原 → 游戏光标音【システム】カーソル１ ⚠️ 注册表 .Default\\RestoreUp 只在程序走 WM_SYSCOMMAND 路径时才发声（Chrome 系会响，微信等自绘标题栏直接 ShowWindow 的不响），已静音；改由守护程序按系统 WinEvent 统一播放（见 triggers → restore）。",
+      "silent": true
     },
     {
       "key": ".Default/ShowBand",
@@ -532,6 +536,56 @@
         "ctfmon.exe",
         "dwm.exe"
       ]
+    },
+    {
+      "id": "minimize",
+      "type": "minimize",
+      "match": "EVENT_SYSTEM_MINIMIZESTART",
+      "title_zh": "窗口最小化（任意程序、任意方式）",
+      "source": "se/【システム】切替２.ogg",
+      "global_window": 0.8,
+      "ignore_processes": [
+        "startmenuexperiencehost.exe",
+        "shellexperiencehost.exe",
+        "searchhost.exe",
+        "searchapp.exe",
+        "textinputhost.exe",
+        "runtimebroker.exe",
+        "lockapp.exe",
+        "dwm.exe",
+        "sihost.exe",
+        "audiodg.exe"
+      ],
+      "why": "窗口最小化 → 游戏切换音【システム】切替２（与注册表 Minimize 事件同一音源）。守护程序监听系统事件 EVENT_SYSTEM_MINIMIZESTART：无论是标题栏按钮、任务栏、Win+Down 还是程序自己调 ShowWindow，都会收到。global_window 秒内多个窗口相继最小化（如 Win+D 显示桌面）只播一次；ignore_processes / 外壳窗口类不算。"
+    },
+    {
+      "id": "restore",
+      "type": "minimize",
+      "match": "EVENT_SYSTEM_MINIMIZEEND / 前台窗口取消最大化",
+      "title_zh": "窗口还原（从最小化恢复，或从最大化还原）",
+      "source": "se/【システム】カーソル１.ogg",
+      "global_window": 0.8,
+      "ignore_processes": [
+        "startmenuexperiencehost.exe",
+        "shellexperiencehost.exe",
+        "searchhost.exe",
+        "searchapp.exe",
+        "textinputhost.exe",
+        "runtimebroker.exe",
+        "lockapp.exe",
+        "dwm.exe",
+        "sihost.exe",
+        "audiodg.exe"
+      ],
+      "why": "窗口还原 → 游戏光标音【システム】カーソル１（与注册表 RestoreUp / RestoreDown 同一音源）。从最小化恢复由 EVENT_SYSTEM_MINIMIZEEND 捕获；从最大化还原由守护程序轮询前台窗口 IsZoomed 的下降沿捕获。"
+    },
+    {
+      "id": "maximize",
+      "type": "zoom",
+      "match": "前台窗口 IsZoomed 上升沿",
+      "title_zh": "窗口最大化",
+      "source": "se/【システム】切替１.ogg",
+      "why": "窗口最大化 → 游戏切换音【システム】切替１（与注册表 Maximize 事件同一音源）。守护程序每 150ms 轮询前台窗口的 IsZoomed，只在前台窗口从非最大化变为最大化时播放。"
     }
   ]
 }

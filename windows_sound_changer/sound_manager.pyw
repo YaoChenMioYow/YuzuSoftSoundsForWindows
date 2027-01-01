@@ -533,6 +533,16 @@ def apply_style(style) -> None:
         style.master.option_add(f"*TCombobox*Listbox.{opt}", val)
 
 
+def set_window_icon(window) -> None:
+    """窗口 / 对话框的标题栏与任务栏图标：原创的 manager.ico（没有就跳过）。"""
+    ico = BASE_DIR / "manager.ico"
+    try:
+        if ico.exists():
+            window.iconbitmap(str(ico))
+    except Exception:
+        pass
+
+
 def run_gui() -> int:
     import tkinter as tk
     from tkinter import ttk, messagebox
@@ -542,6 +552,7 @@ def run_gui() -> int:
     root.geometry("1200x800")
     root.minsize(1000, 700)
     root.configure(bg=C["bg"])
+    set_window_icon(root)
 
     style = ttk.Style(root)
     apply_style(style)
@@ -991,6 +1002,7 @@ def run_gui() -> int:
         dlg.grab_set()
         dlg.resizable(False, False)
         dlg.configure(bg=C["bg"])
+        set_window_icon(dlg)
         tags = enabled_tags()
         use_file = bool(existing and existing.get("file"))
         exe_var = tk.StringVar(value=existing["exe"] if existing else "")
@@ -1187,6 +1199,7 @@ def run_gui() -> int:
         dlg.transient(root)
         dlg.grab_set()
         dlg.geometry("780x400")
+        set_window_icon(dlg)
         dlg.configure(bg=C["bg"])
         f = ttk.Frame(dlg, padding=12)
         f.pack(fill="both", expand=True)

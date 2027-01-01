@@ -17,12 +17,13 @@ windows_sound_changer/
 ├── manager_state.json         当前角色 / 模式 / 轮换间隔 / 随机池 / 自定义触发器
 ├── custom_sounds/             自定义触发器用的用户语音文件（ogg / mp3 / mov 等，添加时自动复制进来）
 ├── win_sound_changer.py       底层：转码 + 注册表写入 + 备份/恢复 + 替换表单（CLI + GUI）
-├── settings_sound_daemon.pyw  后台守护程序（打开设置/记事本/Win 键/自定义程序/程序退出 触发；随机模式轮换）
+├── settings_sound_daemon.pyw  后台守护程序（打开设置/记事本/Win 键/自定义程序/程序退出/窗口最小化·最大化·还原 触发；随机模式轮换）
 ├── audio_snooper.py           音频会话监听器（排查“谁在出声”）
 ├── sound_fingerprint.py       系统通道发声指纹比对（排查零星怪声）
 ├── test_poll.py               守护程序前台识别自测（不抢焦点）
 ├── test_custom_trigger.py     自定义触发器自测（标签校验 / 渲染 / 守护识别，不抢焦点）
 ├── test_file_trigger.py       自定义语音文件自测（用 ffmpeg 生成 mp3/ogg/mov 样本测导入与转码，自动清理）
+├── test_window_state.py       窗口最小化 / 最大化 / 还原音自测（用自己的测试窗口驱动守护逻辑，假播放器不发声）
 ├── wav_cache/                 ffmpeg 转换好的 WAV（含 voice__<角色>__<标签>.wav 全部角色变体）
 ├── backup/baseline_backup.json 修改前的原始注册表设置备份
 └── reports/替换表单.md|.csv|.html  替换表单（审核用，含“角色”列）
@@ -138,11 +139,12 @@ python win_sound_changer.py report     # 生成替换表单
   - 登录/解锁/注销/UAC/退出/激活文档 → 当前角色的语音（`<角色>_yuzu / _load / _goodbye / _dialog / _end / _text`）
   - 通知/邮件/短信/闹钟/来电 → 游戏手机音效（♪携帯メール / ♪アラーム / ♪携帯電話着信…）
   - 窗口/菜单/设备/语音识别 → 游戏系统 UI 音（【システム】決定/カーソル/切替/キャンセル）
-- **4 个内置后台触发器**（守护程序负责）+ 任意数量的**自定义触发器**（打开某程序 → 已启用的语音标签，见上文）
+- **7 个内置后台触发器**（守护程序负责）+ 任意数量的**自定义触发器**（打开某程序 → 已启用的语音标签，见上文）
   - 打开 Windows 设置 → `<角色>_system.ogg`（游戏“系统设置”页语音）
   - 打开记事本 → `<角色>_text.ogg`（游戏“文本”页语音）
   - 单按 Win 键 → `<角色>_senren.ogg`（游戏标题画面语音）
   - 真实程序退出（三层合并去重）→ 【システム】キャンセル（与角色无关）
+  - 窗口最小化（任意程序、任意方式）→ 【システム】切替２；窗口还原 → 【システム】カーソル１；窗口最大化 → 【システム】切替１
 
 ## 语音映射依据（来自游戏文件）
 
@@ -160,9 +162,17 @@ python win_sound_changer.py report     # 生成替换表单
   注册表 `Close` 事件已改为静音 wav（PlaySound 通道无法按程序合并，
   且 WorkBuddy 会每 5 秒误触发一次该事件，静音后假信号完全无声）。
   合并参数/忽略名单在 `scheme_map.json` triggers → program-exit 里调整。
-- **已静音的 5 个注册表事件**（`silent: true`）：Close、Open、
-  `MenuCommand`、`SystemAsterisk`、`SystemNotification`。
-  原因：这些事件被本机后台程序频繁误触发（WorkBuddy 每 5 秒触发 Close；
+- **窗口最小化 / 最大化 / 还原音改由守护程序统一播放**（触发器 `minimize` / `restore` / `maximize`）：
+  注册表的 `Minimize / Maximize / RestoreUp / RestoreDown` 事件**只在程序走 WM_SYSCOMMAND 路径时才发声**——
+  Chrome 系程序、标准标题栏按钮会响，而微信这类自绘标题栏、直接调 `ShowWindow(SW_MINIMIZE)` 的程序根本不触发
+  注册表事件（任务栏点最小化之所以响，是资源管理器代为触发）。实验确认后把 4 个注册表事件静音，守护程序改监听
+  系统事件 `EVENT_SYSTEM_MINIMIZESTART / MINIMIZEEND`（任何方式的最小化 / 恢复都会收到），最大化 / 取消最大化
+  则轮询前台窗口的 `IsZoomed` 边沿（150ms）。同一窗口 0.8s 内重复信号、多个窗口相继动作（Win+D 显示桌面 / 还原全部）
+  只播一次；任务栏、桌面、开始菜单等外壳窗口和无标题的工具窗口不算。自测：`test_window_state.py`。
+- **已静音的 9 个注册表事件**（`silent: true`）：Close、Open、
+  `MenuCommand`、`SystemAsterisk`、`SystemNotification`（见下）以及
+  `Minimize`、`Maximize`、`RestoreUp`、`RestoreDown`（见上，改由守护程序播放）。
+  前五个的原因：这些事件被本机后台程序频繁误触发（WorkBuddy 每 5 秒触发 Close；
   另有后台程序触发 Open/Menu/系统通知类，每次约 0.68s 提示音），而注册表 PlaySound
   通道无法区分“真实用户操作”和“后台程序触发”，故改为静音。静音后连续 3.5 分钟监听
   系统通道为 0 次发声。真实退出的反馈由守护程序合并触发器提供。

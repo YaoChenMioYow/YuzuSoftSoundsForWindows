@@ -716,6 +716,12 @@ def cmd_gui(scheme: dict) -> int:
     from tkinter import ttk, messagebox
 
     root = tk.Tk()
+    try:
+        ico = BASE_DIR / "manager.ico"
+        if ico.exists():
+            root.iconbitmap(str(ico))
+    except Exception:
+        pass
     root.title("Windows Sound Scheme Changer · " + scheme.get("scheme_name", "Custom"))
     root.geometry("1180x680")
     root.minsize(960, 520)

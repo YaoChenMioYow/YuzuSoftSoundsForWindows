@@ -43,6 +43,13 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "YuzuSoftRokaSoundDaemon"
 
 EVENT_SYSTEM_FOREGROUND = 0x0003
+EVENT_SYSTEM_MINIMIZESTART = 0x0016       # 窗口即将最小化（任何方式：标题栏 / 任务栏 / Win+Down / ShowWindow）
+EVENT_SYSTEM_MINIMIZEEND = 0x0017         # 窗口从最小化恢复
+GWL_EXSTYLE = -20
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_APPWINDOW = 0x00040000
+SHELL_WINDOW_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "tooltips_class32",
+                        "SysShadow", "Xaml_WindowedPopupClass", "Windows.UI.Core.CoreWindow", "MozillaDropShadowWindowClass"}
 WINEVENT_OUTOFCONTEXT = 0x0000
 WINEVENT_SKIPOWNPROCESS = 0x0002
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -183,6 +190,26 @@ def key_to_reg_subkey(key: str) -> str:
     """'.Default/Open' -> 'AppEvents/Schemes/Apps/.Default/Open/.Current'（反斜杠分隔）"""
     app, ev = key.split('/', 1)
     return 'AppEvents\\Schemes\\Apps' + '\\' + app + '\\' + ev + '\\' + '.Current'
+
+
+def is_user_window(hwnd) -> bool:
+    """最小化 / 还原音只给“用户看得见的普通窗口”：非外壳窗口类、非纯工具窗口、有标题（或是任务栏窗口）。"""
+    try:
+        if not hwnd or not user32.IsWindow(hwnd):
+            return False
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, buf, 256)
+        if buf.value in SHELL_WINDOW_CLASSES:
+            return False
+        ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if (ex & WS_EX_TOOLWINDOW) and not (ex & WS_EX_APPWINDOW):
+            return False
+        user32.GetWindowTextW(hwnd, buf, 256)
+        if not buf.value.strip() and not (ex & WS_EX_APPWINDOW):
+            return False
+        return True
+    except Exception:
+        return False
 
 
 class Player:
@@ -385,6 +412,13 @@ class Daemon:
         self._load_scheme()
         # 回调对象必须被引用存活
         self._callback = WinEventProc(self._on_foreground)
+        self._min_callback = WinEventProc(self._on_minimize_hook)
+        # 最小化 / 还原音的合并状态：((触发器, hwnd) -> 上次播放时间)，全局按触发器分别合并
+        self._min_lock = threading.Lock()
+        self._min_last = {}
+        self._min_global_last = {}
+        # 前台窗口最大化状态 (hwnd, IsZoomed)，用于最大化 / 从最大化还原的边沿检测
+        self._zoom_state = (None, None)
 
     # ---------------- 方案加载（支持热重载与随机角色） ----------------
     def _load_scheme(self) -> None:
@@ -540,7 +574,9 @@ class Daemon:
         last_mtime_check = 0.0
         while not self._stop.is_set():
             try:
-                self._check_foreground(user32.GetForegroundWindow())
+                fg = user32.GetForegroundWindow()
+                self._check_foreground(fg)
+                self._check_zoom(fg)
             except Exception:
                 pass
             if time.time() - last_mtime_check > 2.0:
@@ -584,10 +620,70 @@ class Daemon:
             was_down = down
             time.sleep(0.015)
 
+    # ---------------- 最小化 / 最大化 / 还原 ----------------
+    # 注册表的 Minimize / Maximize / RestoreUp / RestoreDown 只在程序走 WM_SYSCOMMAND 路径时才发声
+    # （Chrome 系会响，微信等自绘标题栏直接 ShowWindow 的不响），方案里已把它们静音，
+    # 改由这里统一播放：最小化 / 从最小化恢复靠系统 WinEvent，最大化 / 取消最大化靠轮询前台窗口。
+    def _on_minimize_hook(self, hook, event, hwnd, id_object, id_child, thread, time_ms):
+        try:
+            self._on_minimize_event(event, hwnd)
+        except Exception as ex:
+            log(f"minimize hook error: {ex}")
+
+    def _on_minimize_event(self, event, hwnd) -> None:
+        tid = "minimize" if event == EVENT_SYSTEM_MINIMIZESTART else "restore"
+        trig = self._find_trigger(tid)
+        if not trig or trig.get("enabled") is False or not is_user_window(hwnd):
+            return
+        proc = (process_name_from_hwnd(hwnd) or "").lower()
+        if proc in {n.lower() for n in trig.get("ignore_processes", [])}:
+            return
+        win = float(trig.get("global_window", 0.8))
+        now = time.time()
+        with self._min_lock:
+            # 同一窗口在窗口期内的重复信号、以及多个窗口相继动作（Win+D 显示桌面 / 还原全部）只播一次
+            if now - self._min_last.get((tid, hwnd), 0.0) < win or now - self._min_global_last.get(tid, 0.0) < win:
+                return
+            self._min_last[(tid, hwnd)] = now
+            self._min_global_last[tid] = now
+            if len(self._min_last) > 256:
+                self._min_last = {k: t for k, t in self._min_last.items() if now - t < 60}
+        wav = self._trigger_wav(tid)
+        if wav is not None and self.player.play(wav, tid, cooldown=0.4):
+            log(f"窗口{'最小化' if tid == 'minimize' else '还原'} {proc or '?'} hwnd={hwnd} → 播放 {wav.name}")
+
+    def _check_zoom(self, hwnd) -> None:
+        """前台窗口从非最大化变为最大化（或反之）时播放。最小化的窗口 IsZoomed 可能为真，跳过。"""
+        try:
+            iconic = bool(hwnd and user32.IsIconic(hwnd))
+            zoomed = None if (iconic or not hwnd) else bool(user32.IsZoomed(hwnd))
+        except Exception:
+            zoomed = None
+        prev_hwnd, prev_zoom = self._zoom_state
+        self._zoom_state = (hwnd, zoomed)
+        if hwnd != prev_hwnd or zoomed is None or prev_zoom is None or zoomed == prev_zoom:
+            return
+        if not is_user_window(hwnd):
+            return
+        tid = "maximize" if zoomed else "restore"
+        trig = self._find_trigger(tid)
+        if not trig or trig.get("enabled") is False:
+            return
+        proc = process_name_from_hwnd(hwnd) or "?"
+        wav = self._trigger_wav(tid)
+        if wav is not None and self.player.play(wav, tid, cooldown=1.0):
+            log(f"窗口{'最大化' if zoomed else '取消最大化'} {proc} hwnd={hwnd} → 播放 {wav.name}")
+
     def install_hooks(self):
         h = user32.SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None,
             self._callback, 0, 0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+        self._hooks.append(h)
+        h = user32.SetWinEventHook(
+            EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None,
+            self._min_callback, 0, 0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         )
         self._hooks.append(h)
