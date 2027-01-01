@@ -25,7 +25,15 @@ dm.user32.EnumWindows(cb, 0)
 if not found:
     print("RESULT: FAIL — 没找到设置框架窗口"); sys.exit(1)
 settings_hwnd = found[0]
-other_hwnd = dm.user32.GetForegroundWindow()   # 用户当前真正的前台（游戏）
+# “其它窗口”必须是一个非设置的窗口：前台窗口有时就是刚打开的设置本身，
+# 这时用测试自己创建的 Tk 窗口（进程 python.exe，_classify 返回 None），不再依赖外部环境。
+other_hwnd = dm.user32.GetForegroundWindow()
+if dm.Daemon()._classify(other_hwnd) == "settings" or other_hwnd == settings_hwnd:
+    import tkinter as tk
+    _r = tk.Tk(); _r.withdraw()
+    _o = tk.Toplevel(_r); _o.title("wsc other window"); _o.geometry("200x80+40+40"); _o.update()
+    other_hwnd = dm.user32.GetParent(_o.winfo_id())
+    _keep = (_r, _o)
 print("settings frame hwnd:", settings_hwnd, "| other hwnd:", other_hwnd)
 
 # 2) 真实句柄识别测试
