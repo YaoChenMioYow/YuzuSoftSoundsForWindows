@@ -14,6 +14,8 @@ windows_sound_changer/scheme_map.json
 windows_sound_changer/manager_state.json
 windows_sound_changer/*.log
 windows_sound_changer/*.pid
+windows_sound_changer/daemon.logon_marker
+windows_sound_changer/daemon_task.xml
 
 # 由游戏 CG 制作的本地图标（版权素材，不入库；仓库提供原创的 manager.ico）
 windows_sound_changer/manager_roka.ico

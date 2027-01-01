@@ -54,12 +54,13 @@ try:
     check("合并：窗口期内重复信号不重播", len(d.player.plays) == 2)
     trig = d._find_trigger("minimize")
     trig["global_window"] = 0.0
+    trig["same_window"] = 0.0          # 同窗口防抖也关掉，只测“窗口期过后可再播”
     d._on_minimize_event(dm.EVENT_SYSTEM_MINIMIZESTART, hwnd)
     check("窗口期过后可再播", len(d.player.plays) == 3)
     trig["enabled"] = False
     d._on_minimize_event(dm.EVENT_SYSTEM_MINIMIZESTART, hwnd)
     check("触发器停用后不播", len(d.player.plays) == 3)
-    trig["enabled"] = True; trig["global_window"] = 0.8
+    trig["enabled"] = True; trig["global_window"] = 0.2; trig["same_window"] = 0.25
 
     # 最大化 / 取消最大化：前台窗口 IsZoomed 边沿
     d.player.plays.clear()

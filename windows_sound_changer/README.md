@@ -17,13 +17,16 @@ windows_sound_changer/
 ├── manager_state.json         当前角色 / 模式 / 轮换间隔 / 随机池 / 自定义触发器
 ├── custom_sounds/             自定义触发器用的用户语音文件（ogg / mp3 / mov 等，添加时自动复制进来）
 ├── win_sound_changer.py       底层：转码 + 注册表写入 + 备份/恢复 + 替换表单（CLI + GUI）
-├── settings_sound_daemon.pyw  后台守护程序（打开设置/记事本/Win 键/自定义程序/程序退出/窗口最小化·最大化·还原 触发；随机模式轮换）
+├── settings_sound_daemon.pyw  后台守护程序（打开设置/记事本/开始菜单/登录/关机/自定义程序/程序退出/窗口最小化·最大化·还原 触发；随机模式轮换）
 ├── audio_snooper.py           音频会话监听器（排查“谁在出声”）
 ├── sound_fingerprint.py       系统通道发声指纹比对（排查零星怪声）
 ├── test_poll.py               守护程序前台识别自测（不抢焦点）
 ├── test_custom_trigger.py     自定义触发器自测（标签校验 / 渲染 / 守护识别，不抢焦点）
 ├── test_file_trigger.py       自定义语音文件自测（用 ffmpeg 生成 mp3/ogg/mov 样本测导入与转码，自动清理）
 ├── test_window_state.py       窗口最小化 / 最大化 / 还原音自测（用自己的测试窗口驱动守护逻辑，假播放器不发声）
+├── test_window_merge.py       最小化 / 还原合并时间自测（批量合并一次、逐次操作每次都响；含真实 WinEvent hook）
+├── test_silent_wav.py         静音事件 0 帧 WAV 自测（文件大小 44 字节 + 播放不建立活跃音频会话）
+├── test_lifecycle.py          开始菜单 / 关机音 / 登录音 / 单实例 / 计划任务启停自测（加 --start-menu 会真实弹出一次开始菜单）
 ├── wav_cache/                 ffmpeg 转换好的 WAV（含 voice__<角色>__<标签>.wav 全部角色变体）
 ├── backup/baseline_backup.json 修改前的原始注册表设置备份
 └── reports/替换表单.md|.csv|.html  替换表单（审核用，含“角色”列）
@@ -45,7 +48,7 @@ windows_sound_changer/
 |---|---|---|
 | 打开 Windows 设置 | system | roka_system.ogg |
 | 打开记事本 / 激活文档 | text | roka_text.ogg |
-| 单按 Win 键 | senren（标题画面） | roka_senren.ogg |
+| 打开开始菜单 | senren（标题画面） | roka_senren.ogg |
 | 登录 | yuzu（品牌开场） | roka_yuzu.ogg |
 | 解锁 | load | roka_load.ogg |
 | 注销 | goodbye | roka_goodbye.ogg |
@@ -55,7 +58,7 @@ windows_sound_changer/
 其余 60 多个事件用的是游戏系统音效（【システム】決定/カーソル、♪携帯メール 等），与角色无关。
 
 **随机角色模式**的实现与限制：
-- 守护程序自己播放的触发音（打开设置 / 记事本 / Win 键）→ **每次播放真正随机**
+- 守护程序自己播放的触发音（打开设置 / 记事本 / 开始菜单 / 登录 / 关机）→ **每次播放真正随机**
 - 注册表事件（登录 / 注销 / UAC / 退出 / 解锁 / 激活文档）由 Windows 自己播放，第三方程序拦不到
   “每一次播放”，所以由守护程序**每隔 N 秒轮换注册表指向**（界面里可调，默认 30s，0 = 不轮换），
   不同时刻触发就会听到不同角色。
@@ -139,10 +142,11 @@ python win_sound_changer.py report     # 生成替换表单
   - 登录/解锁/注销/UAC/退出/激活文档 → 当前角色的语音（`<角色>_yuzu / _load / _goodbye / _dialog / _end / _text`）
   - 通知/邮件/短信/闹钟/来电 → 游戏手机音效（♪携帯メール / ♪アラーム / ♪携帯電話着信…）
   - 窗口/菜单/设备/语音识别 → 游戏系统 UI 音（【システム】決定/カーソル/切替/キャンセル）
-- **7 个内置后台触发器**（守护程序负责）+ 任意数量的**自定义触发器**（打开某程序 → 已启用的语音标签，见上文）
+- **9 个内置后台触发器**（守护程序负责）+ 任意数量的**自定义触发器**（打开某程序 → 已启用的语音标签，见上文）
   - 打开 Windows 设置 → `<角色>_system.ogg`（游戏“系统设置”页语音）
   - 打开记事本 → `<角色>_text.ogg`（游戏“文本”页语音）
-  - 单按 Win 键 → `<角色>_senren.ogg`（游戏标题画面语音）
+  - **开始菜单真正拉起**（Win 键 / 任务栏按钮 / Ctrl+Esc 都算；Win 键被游戏吃掉没弹出菜单时不响）→ `<角色>_senren.ogg`
+  - 开机登录 → `<角色>_yuzu.ogg`；关机 / 注销 → `<角色>_goodbye.ogg`（见下文“保活”）
   - 真实程序退出（三层合并去重）→ 【システム】キャンセル（与角色无关）
   - 窗口最小化（任意程序、任意方式）→ 【システム】切替２；窗口还原 → 【システム】カーソル１；窗口最大化 → 【システム】切替１
 
@@ -159,7 +163,7 @@ python win_sound_changer.py report     # 生成替换表单
   1. 同名合并 —— 同一程序的多个退出信号在 2.5s 内只播一次（多窗口/多子进程）
   2. 全局合并 —— 不同程序 1.5s 内接连退出只播一次
   3. 过滤 —— 无可见窗口的后台辅助进程 + 常驻名单（ignore）不算程序退出
-  注册表 `Close` 事件已改为静音 wav（PlaySound 通道无法按程序合并，
+  注册表 `Close` 事件已改为静音（零帧 WAV，见下条，PlaySound 通道无法按程序合并，
   且 WorkBuddy 会每 5 秒误触发一次该事件，静音后假信号完全无声）。
   合并参数/忽略名单在 `scheme_map.json` triggers → program-exit 里调整。
 - **窗口最小化 / 最大化 / 还原音改由守护程序统一播放**（触发器 `minimize` / `restore` / `maximize`）：
@@ -167,12 +171,37 @@ python win_sound_changer.py report     # 生成替换表单
   Chrome 系程序、标准标题栏按钮会响，而微信这类自绘标题栏、直接调 `ShowWindow(SW_MINIMIZE)` 的程序根本不触发
   注册表事件（任务栏点最小化之所以响，是资源管理器代为触发）。实验确认后把 4 个注册表事件静音，守护程序改监听
   系统事件 `EVENT_SYSTEM_MINIMIZESTART / MINIMIZEEND`（任何方式的最小化 / 恢复都会收到），最大化 / 取消最大化
-  则轮询前台窗口的 `IsZoomed` 边沿（150ms）。同一窗口 0.8s 内重复信号、多个窗口相继动作（Win+D 显示桌面 / 还原全部）
-  只播一次；任务栏、桌面、开始菜单等外壳窗口和无标题的工具窗口不算。自测：`test_window_state.py`。
-- **已静音的 9 个注册表事件**（`silent: true`）：Close、Open、
-  `MenuCommand`、`SystemAsterisk`、`SystemNotification`（见下）以及
-  `Minimize`、`Maximize`、`RestoreUp`、`RestoreDown`（见上，改由守护程序播放）。
-  前五个的原因：这些事件被本机后台程序频繁误触发（WorkBuddy 每 5 秒触发 Close；
+  则轮询前台窗口的 `IsZoomed` 边沿（150ms）。
+  **合并时间已缩短到不跟手**：`global_window` 0.2s 只合并同一批量动作（Win+D 显示桌面 / 还原全部里多个窗口的
+  事件几乎同毫秒到达），`same_window` 0.25s 是同窗口重复信号的防抖，`cooldown` 0.15s；实测人为逐次操作
+  （间隔 ≥0.2s）每次都响。任务栏、桌面、开始菜单等外壳窗口和无标题的工具窗口不算。
+  自测：`test_window_state.py`、`test_window_merge.py`。
+- **静音事件用 0 帧 WAV（44 字节，只有文件头）**：实验发现 0.35s 全零采样的“静音 WAV”播放时，
+  Windows 仍会建立一个约 0.35s 的**活跃音频会话**（active samples≈12）——Wallpaper Engine 的
+  “其它应用发声时静音壁纸”会据此误以为有程序在出声，导致壁纸声音断断续续。改成 0 帧后播放时完全不建立
+  音频会话（5 次实测 active=0、peak=0），对其它应用无感。`prepare` 会识别旧的 0.35s 静音 WAV（大小≠44 字节）
+  并强制重建；空字符串虽也无会话但部分路径会回退成默认提示音，故不用。自测：`test_silent_wav.py`。
+- **开始菜单音不再是“按了 Win 键就响”**（触发器 `startmenu`）：Win10/11 的开始菜单宿主窗口
+  （`StartMenuExperienceHost.exe` 的 `Windows.UI.Core.CoreWindow`，标题“开始”）常驻、关闭时被 shell cloak，打开时 uncloak。
+  守护程序用 WinEvent（`EVENT_OBJECT_UNCLOAKED / CLOAKED`）立即捕获 + 150ms 轮询兜底，只在菜单真正出现的那一刻播放，
+  所以无论 Win 键、任务栏按钮还是 Ctrl+Esc 打开都会响，Win 键被游戏吃掉、菜单没弹出来时不响。
+- **登录 / 关机音由守护程序负责，而不是注册表**（触发器 `logon` / `logoff`）：
+  - 开机音不响的根因：本机“播放 Windows 启动声音”是关闭的（`HKLM\...\LogonUI\BootAnimation\DisableStartupSound=1`），
+    Windows 根本不播 `WindowsLogon` 注册表项；而且 `HKCU\Run` 自启会被 Windows 延迟十几秒。现在守护程序由计划任务在
+    登录瞬间拉起，检测到自己是登录后 2 分钟内启动的，就轮询等默认音频设备就绪（最多 30s）再播登录音；同一次登录只播一次。
+  - 关机音被切断的根因：系统在注销时**异步**播 `WindowsLogoff`，放一半会话就被结束。现在守护程序持有一个隐藏的顶层窗口，
+    在 `WM_ENDSESSION` 里**同步**播放（`PlaySound` 阻塞到播完才返回，系统会等它处理完消息再继续），告别音 1 秒多，远在系统
+    给应用的宽限期内。
+  - 因此 `WindowsLogon` / `WindowsLogoff` 两个注册表事件改为静音（避免双重播放），随机模式下这两个音也每次真随机。
+- **保活：计划任务取代 HKCU Run**（`--install` / `daemon autostart`，任务名 `YuzuSoftSoundDaemon`）：
+  登录触发器（立即，不延迟）+ 每 5 分钟看门狗（已在运行则由命名互斥量直接静默退出）+ 崩溃后 1 分钟内自动重启（最多 999 次）
+  + 不限制运行时长（默认 72 小时会被 Task Scheduler 停掉）+ 电池模式也运行。
+  **“停止守护程序”会同时暂停计划任务**（否则 1～5 分钟内会被拉起来），“启动”会重新启用；管理器状态栏显示“自启：计划任务·已启用/已停用”。
+- **已静音的 11 个注册表事件**（`silent: true`）：Close、Open、
+  `MenuCommand`、`SystemAsterisk`、`SystemNotification`（见下），
+  `Minimize`、`Maximize`、`RestoreUp`、`RestoreDown`（见上），
+  `WindowsLogon`、`WindowsLogoff`（见上，改由守护程序播放）。
+  静音值是 0 帧 WAV（见上条“静音事件用 0 帧 WAV”）。前五个的原因：这些事件被本机后台程序频繁误触发（WorkBuddy 每 5 秒触发 Close；
   另有后台程序触发 Open/Menu/系统通知类，每次约 0.68s 提示音），而注册表 PlaySound
   通道无法区分“真实用户操作”和“后台程序触发”，故改为静音。静音后连续 3.5 分钟监听
   系统通道为 0 次发声。真实退出的反馈由守护程序合并触发器提供。

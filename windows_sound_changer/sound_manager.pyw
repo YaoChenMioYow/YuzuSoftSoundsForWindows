@@ -391,9 +391,31 @@ def daemon_running() -> bool:
         return False
 
 
+_AUTOSTART_CACHE = (0.0, "")
+
+
+def autostart_text() -> str:
+    """自启方式（计划任务 / HKCU Run / 未设置），结果缓存 10 秒：schtasks 查询较慢，而状态栏刷新很频繁。"""
+    global _AUTOSTART_CACHE
+    if time.time() - _AUTOSTART_CACHE[0] < 10:
+        return _AUTOSTART_CACHE[1]
+    try:
+        txt = _load_daemon_module().autostart_status()
+    except Exception:
+        txt = "未知"
+    _AUTOSTART_CACHE = (time.time(), txt)
+    return txt
+
+
 def start_daemon() -> bool:
     try:
         dm = _load_daemon_module()
+        if dm.start_via_task():          # 装了计划任务就交给 Task Scheduler 拉起（崩溃它会负责重启）
+            for _ in range(12):
+                time.sleep(0.5)
+                if daemon_running():
+                    return True
+            return False
         cmd = dm.autostart_command()
         DETACHED_PROCESS, CREATE_NO_WINDOW = 0x00000008, 0x00000200
         subprocess.Popen(cmd, creationflags=DETACHED_PROCESS | CREATE_NO_WINDOW,
@@ -434,7 +456,7 @@ def status_text() -> str:
         c = sch.get("character", "?")
         who = f"{CHAR_NAME.get(c, c)} ({c})"
     return (f"当前：{who} ｜ 系统事件已应用 {applied}/{len(ev)} ｜ "
-            f"守护程序：{'运行中' if daemon_running() else '未运行'}")
+            f"守护程序：{'运行中' if daemon_running() else '未运行'}（自启：{autostart_text()}）")
 
 
 # ----------------------------------------------------------------------------

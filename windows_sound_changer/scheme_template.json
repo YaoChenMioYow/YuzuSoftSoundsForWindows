@@ -357,17 +357,15 @@
       "key": ".Default/WindowsLogoff",
       "title_zh": "Windows 注销",
       "source": "voice/{char}_goodbye.ogg",
-      "why": "注销 → {char_name}“游戏结束时”语音 roka_goodbye（sysvo.format.onexit = %s_goodbye）",
-      "tag": "goodbye",
-      "char_variant": true
+      "why": "注销 → {char_name}“游戏结束时”语音 roka_goodbye（sysvo.format.onexit = %s_goodbye） ⚠️ 注册表方式已静音：系统在注销时异步播放，放一半会话就被结束。改为守护程序的隐藏窗口在 WM_ENDSESSION 里同步播放 triggers → logoff，播完才让系统继续。",
+      "silent": true
     },
     {
       "key": ".Default/WindowsLogon",
       "title_zh": "Windows 登录",
       "source": "voice/{char}_yuzu.ogg",
-      "why": "登录 → {char_name}“品牌开场”语音 roka_yuzu（sysvo.format.brand = %s_yuzu）",
-      "tag": "yuzu",
-      "char_variant": true
+      "why": "登录 → {char_name}“品牌开场”语音 roka_yuzu（sysvo.format.brand = %s_yuzu） ⚠️ 注册表方式已静音：本机“播放 Windows 启动声音”是关闭的（DisableStartupSound=1），系统根本不播这一项；而且 Run 项启动的守护程序要晚十几秒。改为由计划任务在登录瞬间拉起守护程序，等音频设备就绪后播放 triggers → logon。",
+      "silent": true
     },
     {
       "key": ".Default/WindowsUAC",
@@ -490,15 +488,34 @@
       "char_variant": true
     },
     {
-      "id": "winkey",
-      "type": "winkey",
-      "match": "Win",
-      "special": null,
-      "title_zh": "单按 Win 键",
+      "id": "startmenu",
+      "type": "startmenu",
+      "match": "开始菜单宿主窗口 uncloak",
+      "title_zh": "打开开始菜单",
       "source": "voice/{char}_senren.ogg",
-      "why": "单按 Win 键打开开始菜单 → {char_name}“标题画面”语音 roka_senren（sysse.ini: sysvo.format.title = %s_senren）。按下 Win+其他键的组合键不会触发。",
       "tag": "senren",
-      "char_variant": true
+      "char_variant": true,
+      "why": "开始菜单真正拉起 → 游戏标题画面语音（sysvo.format.title = %s_senren）。Win10/11 的开始菜单宿主窗口（StartMenuExperienceHost.exe 的 CoreWindow，标题“开始”）常驻、关闭时被 shell cloak，打开时 uncloak；守护程序用 WinEvent 捕获 + 轮询兜底，所以无论 Win 键、任务栏按钮还是 Ctrl+Esc 打开都会响，Win 键被游戏吃掉、菜单没弹出来时不响（不再按 Win 键就响）。"
+    },
+    {
+      "id": "logon",
+      "type": "logon",
+      "match": "守护程序登录启动（计划任务）",
+      "title_zh": "开机登录",
+      "source": "voice/{char}_yuzu.ogg",
+      "tag": "yuzu",
+      "char_variant": true,
+      "why": "开机登录 → 游戏品牌开场语音（与注册表 WindowsLogon 同一音源）。本机“播放 Windows 启动声音”是关闭的，系统不会播注册表项；改由计划任务在登录瞬间拉起守护程序，它检测到自己是在登录后不久启动的，就等音频设备就绪后播放（同一次登录只播一次）。"
+    },
+    {
+      "id": "logoff",
+      "type": "logoff",
+      "match": "WM_ENDSESSION（关机 / 注销）",
+      "title_zh": "关机 / 注销",
+      "source": "voice/{char}_goodbye.ogg",
+      "tag": "goodbye",
+      "char_variant": true,
+      "why": "关机 / 注销 → 游戏告别语音（与注册表 WindowsLogoff 同一音源）。守护程序持有一个隐藏的顶层窗口，在 WM_ENDSESSION 里同步播放（PlaySound 阻塞到播完才返回，系统会等它处理完再继续），所以不会被切断。"
     },
     {
       "id": "program-exit",
@@ -543,7 +560,7 @@
       "match": "EVENT_SYSTEM_MINIMIZESTART",
       "title_zh": "窗口最小化（任意程序、任意方式）",
       "source": "se/【システム】切替２.ogg",
-      "global_window": 0.8,
+      "global_window": 0.2,
       "ignore_processes": [
         "startmenuexperiencehost.exe",
         "shellexperiencehost.exe",
@@ -556,7 +573,8 @@
         "sihost.exe",
         "audiodg.exe"
       ],
-      "why": "窗口最小化 → 游戏切换音【システム】切替２（与注册表 Minimize 事件同一音源）。守护程序监听系统事件 EVENT_SYSTEM_MINIMIZESTART：无论是标题栏按钮、任务栏、Win+Down 还是程序自己调 ShowWindow，都会收到。global_window 秒内多个窗口相继最小化（如 Win+D 显示桌面）只播一次；ignore_processes / 外壳窗口类不算。"
+      "why": "窗口最小化 → 游戏切换音【システム】切替２（与注册表 Minimize 事件同一音源）。守护程序监听系统事件 EVENT_SYSTEM_MINIMIZESTART：无论是标题栏按钮、任务栏、Win+Down 还是程序自己调 ShowWindow，都会收到。仅相隔 0.2s 以内的连续事件（同一批量动作，如 Win+D 显示桌面、还原全部）合并为一次；人为逐次操作每次都响（同一窗口 0.25s 内重复信号才合并）；ignore_processes / 外壳窗口类不算。",
+      "same_window": 0.25
     },
     {
       "id": "restore",
@@ -564,7 +582,7 @@
       "match": "EVENT_SYSTEM_MINIMIZEEND / 前台窗口取消最大化",
       "title_zh": "窗口还原（从最小化恢复，或从最大化还原）",
       "source": "se/【システム】カーソル１.ogg",
-      "global_window": 0.8,
+      "global_window": 0.2,
       "ignore_processes": [
         "startmenuexperiencehost.exe",
         "shellexperiencehost.exe",
@@ -577,7 +595,8 @@
         "sihost.exe",
         "audiodg.exe"
       ],
-      "why": "窗口还原 → 游戏光标音【システム】カーソル１（与注册表 RestoreUp / RestoreDown 同一音源）。从最小化恢复由 EVENT_SYSTEM_MINIMIZEEND 捕获；从最大化还原由守护程序轮询前台窗口 IsZoomed 的下降沿捕获。"
+      "why": "窗口还原 → 游戏光标音【システム】カーソル１（与注册表 RestoreUp / RestoreDown 同一音源）。从最小化恢复由 EVENT_SYSTEM_MINIMIZEEND 捕获；从最大化还原由守护程序轮询前台窗口 IsZoomed 的下降沿捕获。",
+      "same_window": 0.25
     },
     {
       "id": "maximize",

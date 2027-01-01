@@ -179,20 +179,24 @@ def source_duration(path: Path) -> float:
         return 0.0
 
 
-def make_silent_wav(dst, convert, seconds=0.35):
-    """生成一个短的静音 wav（用于需要"无声化"的系统事件）。返回是否生成了文件。"""
+SILENT_WAV_SECONDS = 0.0      # 静音事件的 WAV 写成 0 帧（44 字节文件头）
+
+
+def make_silent_wav(dst, convert, seconds=None):
+    """生成“无声”的 wav，用于需要静音化的系统事件。
+
+    必须是 0 帧（44 字节，只有文件头）：实测 0.35s 的全零采样 WAV 播放时仍会建立约 0.35s 的
+    **活跃音频会话**（其它程序——如 Wallpaper Engine 的“其它应用发声时暂停”——会误以为有人在播放声音，
+    导致壁纸断续）；而 0 帧 WAV 播放时根本不建立会话（active=0，peak=0），和其它应用完全无感。
+    seconds 参数保留仅为兼容旧调用，统一写 0 帧。
+    """
     dst.parent.mkdir(parents=True, exist_ok=True)
-    sr = int(convert.get("sample_rate", 48000))
-    ch = int(convert.get("channels", 2))
-    if dst.exists() and dst.stat().st_size > 44:
-        return False
     import wave as _wave
-    zero_frame = bytes((0, 0))
     with _wave.open(str(dst), "wb") as w:
-        w.setnchannels(ch)
+        w.setnchannels(2)
         w.setsampwidth(2)
-        w.setframerate(sr)
-        w.writeframes(zero_frame * ch * int(sr * seconds))
+        w.setframerate(48000)
+        w.writeframes(b"")
     return True
 
 
@@ -253,13 +257,15 @@ def prepare(scheme: dict, force: bool = False, verbose: bool = True) -> dict:
     for ev in scheme.get("events", []):
         if ev.get("silent"):
             dst = event_wav_path(ev["key"])
-            # 静音 wav 体积很小，直接强制重建，避免旧的非静音缓存残留
-            if dst.exists():
+            # 旧的非静音缓存 / 旧的 0.35s 零采样静音 wav（有会话副作用）都强制重建为 0 帧
+            if dst.exists() and dst.stat().st_size != 44:
                 dst.unlink()
-            if make_silent_wav(dst, convert, float(ev.get("silent_seconds", 0.35))):
+            elif dst.exists():
+                continue
+            if make_silent_wav(dst, convert):
                 silent_done += 1
     if silent_done and verbose:
-        print(f"[准备] 已生成 {silent_done} 个静音 WAV（silent 事件）")
+        print(f"[准备] 已生成 {silent_done} 个零帧静音 WAV（silent 事件，播放不建立音频会话）")
 
     failed = []
     for key, src, dst in jobs:
@@ -480,7 +486,7 @@ def collect_status(scheme: dict) -> list[dict]:
             "current_char": current_char,
             "wav": wav,
             "wav_rel": "../wav_cache/" + wav.name,
-            "duration": wav_duration(wav) if wav.exists() else source_duration(resolve_source(scheme, ev.get("source", ""))),
+            "duration": 0.0 if ev.get("silent") else (wav_duration(wav) if wav.exists() else source_duration(resolve_source(scheme, ev.get("source", "")))),
             "why": ev.get("why", "").replace("{char_name}", ev.get("character", "") or "随机角色"),
             "original": orig or "",
             "current": cur_path,
@@ -576,7 +582,7 @@ def generate_report(scheme: dict, verbose: bool = True) -> dict:
     else:
         md_lines.append(f"- 角色模式：固定角色 **{scheme.get('character', '')}**")
     md_lines.append(f"- 系统事件：共 {len(events)} 项，已应用 {applied_events} 项")
-    md_lines.append(f"- 后台触发器：{len(triggers)} 项（打开设置 / 打开记事本 / 单按 Win 键 / 程序退出 / 自定义程序）")
+    md_lines.append(f"- 后台触发器：{len(triggers)} 项（打开设置 / 打开记事本 / 开始菜单 / 登录 / 关机 / 程序退出 / 窗口最小化·最大化·还原 / 自定义程序）")
     md_lines.append(f"- 音频缓存：`windows_sound_changer/wav_cache/`（48 kHz 立体声 16-bit PCM WAV，统一 -8 dB）")
     md_lines.append(f"- 原始设置备份：`windows_sound_changer/backup/baseline_backup.json`")
     md_lines.append("")
@@ -595,7 +601,7 @@ def generate_report(scheme: dict, verbose: bool = True) -> dict:
             f"| {i} | `{r['display']}` | {r['title']} | {orig} | {r.get('character') or '—'} | `{src_name}`（{r['source']}） | {r['duration']:.2f}s | {status} | {r['why']} |"
         )
     md_lines.append("")
-    md_lines.append("## 二、后台触发器（设置 / 记事本 / Win 键 / 程序退出 / 自定义程序）")
+    md_lines.append("## 二、后台触发器（设置 / 记事本 / 开始菜单 / 登录 / 关机 / 程序退出 / 窗口状态 / 自定义程序）")
     md_lines.append("")
     md_lines.append("| # | 触发器 | 触发条件 | 角色 | 播放音频 | 时长 | 说明 |")
     md_lines.append("|---|---|---|---|---|---|---|")
@@ -606,7 +612,7 @@ def generate_report(scheme: dict, verbose: bool = True) -> dict:
     md_lines.append("")
     md_lines.append("## 三、程序退出音合并机制")
     md_lines.append("")
-    md_lines.append("关闭程序（Close）注册表事件已改为静音：Windows 的 PlaySound 通道拿不到")
+    md_lines.append("关闭程序（Close）注册表事件已改为静音（零帧 WAV，见 §三.1）：Windows 的 PlaySound 通道拿不到")
     md_lines.append("『哪个程序在退出』的信息，无法做系统级合并，且部分常驻软件（如 WorkBuddy）会周期性误触发该事件。")
     md_lines.append("退出音改由守护程序的 `program-exit` 触发器负责（WMI 监听真实进程销毁），三层合并：")
     md_lines.append("")
@@ -615,6 +621,13 @@ def generate_report(scheme: dict, verbose: bool = True) -> dict:
     md_lines.append("3. **过滤**：从未拥有可见窗口的后台辅助进程 + 常驻进程名单（ignore）不算『程序退出』")
     md_lines.append("")
     md_lines.append("合并参数与忽略名单在 `scheme_map.json` 的 triggers → program-exit 里调整，改完 `apply` 并重启守护程序生效。")
+    md_lines.append("")
+    md_lines.append("### 1. 静音事件为什么用 0 帧 WAV（而不是 0.35s 静音 WAV）")
+    md_lines.append("")
+    md_lines.append("实测 0.35s 全零采样的“静音 WAV”在播放时，Windows 仍会在默认播放设备上建立一个约 0.35s 的**活跃音频会话**；")
+    md_lines.append("Wallpaper Engine 的“其它应用发声时静音壁纸”等功能据此判断“有程序在出声”，导致壁纸声音断断续续。")
+    md_lines.append("改为 44 字节、0 帧的 WAV 后，播放时不会建立任何音频会话（active=0，peak=0），对其它程序完全无感。")
+    md_lines.append("`prepare` 会把旧的静音事件 WAV 自动重建为 0 帧；空字符串虽同样无声，但部分系统路径会回退成默认提示音，故不用。")
     md_lines.append("")
     md_lines.append("## 四、如何恢复原始系统音效")
     md_lines.append("")
@@ -690,7 +703,7 @@ audio { height: 28px; width: 170px; vertical-align: middle; }
 
     he.append("<h2>一、系统事件替换表（写入 HKCU\\AppEvents\\Schemes\\Apps）</h2>")
     he.append(html_table(events, include_status=True))
-    he.append("<h2>二、后台触发器（打开设置 / 打开记事本 / 单按 Win 键）</h2>")
+    he.append("<h2>二、后台触发器（打开设置 / 打开记事本 / 开始菜单 / 登录 / 关机 / 程序退出 / 窗口状态 / 自定义程序）</h2>")
     he.append(html_table(triggers, include_status=False))
     he.append("<h2>三、恢复原始音效</h2>")
     he.append("<p>在 <code>windows_sound_changer</code> 目录执行 <code>python win_sound_changer.py restore</code> 即可恢复全部原系统音效。"

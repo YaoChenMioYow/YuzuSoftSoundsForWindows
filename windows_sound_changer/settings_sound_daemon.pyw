@@ -53,8 +53,18 @@ SHELL_WINDOW_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryT
 WINEVENT_OUTOFCONTEXT = 0x0000
 WINEVENT_SKIPOWNPROCESS = 0x0002
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-VK_LWIN = 0x5B
-VK_RWIN = 0x5C
+EVENT_OBJECT_CLOAKED = 0x8017            # 开始菜单关闭：宿主窗口被 shell cloak
+EVENT_OBJECT_UNCLOAKED = 0x8018          # 开始菜单打开：宿主窗口 uncloak（窗口常驻，只是被 cloak）
+DWMWA_CLOAKED = 14
+START_MENU_CLASS = "Windows.UI.Core.CoreWindow"
+START_MENU_HOSTS = {"startmenuexperiencehost.exe", "shellexperiencehost.exe"}
+START_MENU_TITLES = ("开始", "Start")     # 轮询兜底用 FindWindow 按类名 + 标题找；标题随系统语言
+WM_QUERYENDSESSION = 0x0011
+WM_ENDSESSION = 0x0016
+MUTEX_NAME = "Local\\YuzuSoftSoundDaemon.SingleInstance"
+TASK_NAME = "YuzuSoftSoundDaemon"          # 计划任务名（取代 HKCU Run）
+LOGON_MARKER = BASE_DIR / "daemon.logon_marker"
+LOGON_WINDOW = 120                         # 守护程序启动时距本次登录（shell 启动）不超过这么多秒 → 视为登录
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -190,6 +200,139 @@ def key_to_reg_subkey(key: str) -> str:
     """'.Default/Open' -> 'AppEvents/Schemes/Apps/.Default/Open/.Current'（反斜杠分隔）"""
     app, ev = key.split('/', 1)
     return 'AppEvents\\Schemes\\Apps' + '\\' + app + '\\' + ev + '\\' + '.Current'
+
+
+dwmapi = ctypes.WinDLL("dwmapi")
+user32.FindWindowW.restype = wt.HWND
+user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+kernel32.ProcessIdToSessionId.restype = wt.BOOL
+kernel32.ProcessIdToSessionId.argtypes = [wt.DWORD, ctypes.POINTER(wt.DWORD)]
+kernel32.GetModuleHandleW.restype = wt.HMODULE
+kernel32.GetModuleHandleW.argtypes = [wt.LPCWSTR]
+
+LRESULT = ctypes.c_ssize_t                     # LONG_PTR（Python 3.14 的 wintypes 没有 LRESULT）
+WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+user32.DefWindowProcW.restype = LRESULT
+user32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.RegisterClassW.restype = wt.WORD
+user32.RegisterClassW.argtypes = [ctypes.c_void_p]
+user32.CreateWindowExW.restype = wt.HWND
+user32.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]
+
+
+class WNDCLASSW(ctypes.Structure):
+    _fields_ = [("style", wt.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+                ("hInstance", wt.HINSTANCE), ("hIcon", wt.HANDLE), ("hCursor", wt.HANDLE), ("hbrBackground", wt.HANDLE),
+                ("lpszMenuName", wt.LPCWSTR), ("lpszClassName", wt.LPCWSTR)]
+
+
+def create_session_window(proc) -> int:
+    """创建一个隐藏的顶层窗口，专门接收 WM_QUERYENDSESSION / WM_ENDSESSION（关机 / 注销）。
+    message-only 窗口收不到会话结束广播，必须是真正的顶层窗口；不调用 ShowWindow，所以不可见。"""
+    hinst = kernel32.GetModuleHandleW(None)
+    name = ctypes.create_unicode_buffer("YuzuSoftSoundDaemonSessionWnd")
+    wc = WNDCLASSW()
+    wc.style = 0
+    wc.lpfnWndProc = proc
+    wc.hInstance = hinst
+    wc.lpszClassName = ctypes.cast(name, wt.LPCWSTR)
+    if not user32.RegisterClassW(ctypes.byref(wc)):
+        err = ctypes.get_last_error()
+        if err != 1410:          # ERROR_CLASS_ALREADY_EXISTS
+            raise OSError(f"RegisterClassW 失败: {err}")
+    hwnd = user32.CreateWindowExW(0, name, "YuzuSoftSoundDaemon", 0, 0, 0, 0, 0, None, None, hinst, None)
+    if not hwnd:
+        raise OSError(f"CreateWindowExW 失败: {ctypes.get_last_error()}")
+    return hwnd
+
+
+def window_cloaked(hwnd) -> int:
+    """DWMWA_CLOAKED：0 = 未 cloak（用户看得见），非 0 = 被 shell cloak（开始菜单关闭时就是这样）。"""
+    c = wt.DWORD(0)
+    try:
+        dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(c), ctypes.sizeof(c))
+    except Exception:
+        pass
+    return c.value
+
+
+def process_name_by_pid(pid: int) -> str:
+    """按 pid 取进程名（小写）。UWP / AppContainer 进程 OpenProcess 常被拒，所以用 psutil。"""
+    try:
+        import psutil
+        return psutil.Process(int(pid)).name().lower()
+    except Exception:
+        return ""
+
+
+def is_start_menu_window(hwnd) -> bool:
+    """Windows 10/11 的开始菜单：StartMenuExperienceHost.exe（旧版为 ShellExperienceHost.exe）的 CoreWindow。"""
+    if not hwnd or window_class(hwnd) != START_MENU_CLASS:
+        return False
+    pid = wt.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return process_name_by_pid(pid.value) in START_MENU_HOSTS
+
+
+def find_start_menu_window():
+    for title in START_MENU_TITLES:
+        h = user32.FindWindowW(START_MENU_CLASS, title)
+        if h:
+            return h
+    return None
+
+
+def shell_info():
+    """本会话里 explorer.exe（登录时启动的 shell）的信息：(标识 'pid:create_time', 启动时间戳)；拿不到返回 (None, None)。"""
+    try:
+        import psutil
+        my_sid = wt.DWORD(0)
+        kernel32.ProcessIdToSessionId(wt.DWORD(os.getpid()), ctypes.byref(my_sid))
+        best = None
+        for p in psutil.process_iter(["name", "create_time", "pid"]):
+            if (p.info["name"] or "").lower() != "explorer.exe":
+                continue
+            sid = wt.DWORD(0)
+            kernel32.ProcessIdToSessionId(wt.DWORD(p.info["pid"]), ctypes.byref(sid))
+            if sid.value != my_sid.value:
+                continue
+            if best is None or p.info["create_time"] < best[1]:
+                best = (p.info["pid"], p.info["create_time"])
+        if best is None:
+            return None, None
+        return f"{best[0]}:{int(best[1])}", float(best[1])
+    except Exception:
+        return None, None
+
+
+def wait_audio_ready(timeout: float) -> None:
+    """开机登录时音频设备可能还没就绪：轮询默认播放设备直到可用（pycaw 不可用时退化为固定等待）。"""
+    try:
+        from pycaw.pycaw import AudioUtilities
+    except Exception:
+        time.sleep(3.0)
+        return
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            AudioUtilities.GetSpeakers()
+            return
+        except Exception:
+            time.sleep(0.5)
+
+
+def acquire_single_instance():
+    """命名互斥量做单实例：返回要一直持有的互斥量句柄；已有实例返回 None。"""
+    kernel32.CreateMutexW.restype = wt.HANDLE
+    kernel32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
+    h = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+    if not h:
+        return object()            # 拿不到互斥量也照常运行
+    if ctypes.get_last_error() == 183:       # ERROR_ALREADY_EXISTS
+        kernel32.CloseHandle(h)
+        return None
+    return h
 
 
 def is_user_window(hwnd) -> bool:
@@ -419,6 +562,15 @@ class Daemon:
         self._min_global_last = {}
         # 前台窗口最大化状态 (hwnd, IsZoomed)，用于最大化 / 从最大化还原的边沿检测
         self._zoom_state = (None, None)
+        # 开始菜单：宿主窗口常驻但被 cloak，打开 = uncloak
+        self._start_callback = WinEventProc(self._on_start_hook)
+        self._start_hwnd = None
+        self._start_open = False
+        self._start_lock = threading.Lock()
+        # 关机 / 注销用的隐藏会话窗口
+        self._session_hwnd = None
+        self._wndproc = WNDPROC(self._wndproc_cb)
+        self._mutex = None
 
     # ---------------- 方案加载（支持热重载与随机角色） ----------------
     def _load_scheme(self) -> None:
@@ -431,7 +583,7 @@ class Daemon:
             return
         self._settings_trigger = self._find_trigger("settings")
         self._notepad_trigger = self._find_trigger("notepad")
-        self._winkey_trigger = self._find_trigger("winkey")
+        self._startmenu_trigger = self._find_trigger("startmenu")
         self._exit_trigger = self._find_trigger("program-exit")
         # 退出音合并器跨重载保持同一个对象（退出监听线程持有它的引用）：
         # 首次创建，之后只更新参数，保留窗口快照缓存与合并状态。
@@ -447,7 +599,7 @@ class Daemon:
         self.rotate_interval = int(self.scheme.get("random_rotate_interval", 0) or 0)
         self._variant_events = [
             (key_to_reg_subkey(ev["key"]), ev.get("tag", ""))
-            for ev in self.scheme.get("events", []) if ev.get("char_variant") and ev.get("tag")
+            for ev in self.scheme.get("events", []) if ev.get("char_variant") and ev.get("tag") and not ev.get("silent")
         ]
         who = "随机角色" if self.mode == "random" else (self.scheme.get("character") or "?")
         pool_desc = f"{len(self.random_pool)}" if self.random_pool else f"all {len(self.characters)}"
@@ -577,6 +729,7 @@ class Daemon:
                 fg = user32.GetForegroundWindow()
                 self._check_foreground(fg)
                 self._check_zoom(fg)
+                self._check_start_menu()
             except Exception:
                 pass
             if time.time() - last_mtime_check > 2.0:
@@ -587,38 +740,82 @@ class Daemon:
                     pass
             self._stop.wait(interval)
 
-    def _winkey_loop(self):
-        if not self._winkey_trigger:
+    # ---------------- 开始菜单 ----------------
+    # 不再“按了 Win 键就响”（Win 键被游戏吃掉、按了却没弹出菜单时很奇怪），而是等开始菜单真正拉起：
+    # Win10/11 的开始菜单宿主窗口（StartMenuExperienceHost.exe 的 CoreWindow，标题“开始”）常驻、关闭时被
+    # shell cloak；打开时 uncloak。用 WinEvent（CLOAKED/UNCLOAKED）立即捕获，150ms 轮询兜底。
+    def _on_start_hook(self, hook, event, hwnd, id_object, id_child, thread, time_ms):
+        try:
+            if id_object == 0 and id_child == 0 and is_start_menu_window(hwnd):
+                self._start_hwnd = hwnd
+                self._check_start_menu()
+        except Exception as ex:
+            log(f"start-menu hook error: {ex}")
+
+    def _check_start_menu(self) -> None:
+        hwnd = self._start_hwnd
+        if not hwnd or not user32.IsWindow(hwnd):
+            hwnd = self._start_hwnd = find_start_menu_window()
+        is_open = bool(hwnd and user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd) and window_cloaked(hwnd) == 0)
+        with self._start_lock:
+            prev = self._start_open
+            self._start_open = is_open
+        if is_open and not prev:
+            trig = self._find_trigger("startmenu")
+            if not trig or trig.get("enabled") is False:
+                return
+            wav = self._trigger_wav("startmenu")
+            if wav is not None and self.player.play(wav, "startmenu", cooldown=1.0):
+                log(f"开始菜单打开 → 播放 {wav.name}")
+
+    # ---------------- 关机 / 注销 / 登录 ----------------
+    # 关机音：注册表 WindowsLogoff 由系统在注销时异步播放，放一半会话就被结束；现改为静音，由隐藏窗口在
+    # WM_ENDSESSION 里同步播放（PlaySound 阻塞到播完才返回，系统会等这个窗口处理完消息再继续）。
+    # 登录音：本机“播放 Windows 启动声音”是关闭的（DisableStartupSound=1），系统根本不播 WindowsLogon；
+    # 改由计划任务在登录瞬间拉起守护程序，等音频设备就绪后自己播。
+    def _wndproc_cb(self, hwnd, msg, wparam, lparam):
+        try:
+            if msg == WM_QUERYENDSESSION:
+                return 1
+            if msg == WM_ENDSESSION:
+                if wparam:
+                    self._on_session_end()
+                return 0
+        except Exception as ex:
+            log(f"session wndproc error: {ex}")
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _on_session_end(self) -> None:
+        trig = self._find_trigger("logoff")
+        if not trig or trig.get("enabled") is False:
             return
-        was_down = False
-        armed_at = 0.0
-        while not self._stop.is_set():
-            lw = user32.GetAsyncKeyState(VK_LWIN) & 0x8000
-            rw = user32.GetAsyncKeyState(VK_RWIN) & 0x8000
-            down = bool(lw or rw)
-            now = time.time()
-            if down and not was_down:
-                armed_at = now
-            if down:
-                # 如果按住期间有其他键被按下（例如 Win+E），取消本次触发
-                other = False
-                for vk in range(0x30, 0x5B):  # 0-9, A-Z
-                    if vk in (VK_LWIN, VK_RWIN):
-                        continue
-                    if user32.GetAsyncKeyState(vk) & 0x8000:
-                        other = True
-                        break
-                if other:
-                    armed_at = 0.0
-            if was_down and not down:
-                # 松开 Win：极短按不算，长按也不算（长按打开开始菜单后应立即响，这里用 0.15~2.5s）
-                held = now - armed_at
-                if armed_at and 0.02 <= held <= 2.5:
-                    if self.player.play(self._trigger_wav("winkey"), "winkey", cooldown=0.8):
-                        log("单按 Win 键 → 播放 roka_senren")
-                armed_at = 0.0
-            was_down = down
-            time.sleep(0.015)
+        wav = self._trigger_wav("logoff")
+        if wav is None or not wav.exists():
+            log(f"会话结束：WAV 不存在 {wav}")
+            return
+        import winsound
+        log(f"会话结束（关机 / 注销）→ 同步播放 {wav.name}")
+        winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_NODEFAULT)   # 同步，播完才返回
+
+    def _logon_loop(self) -> None:
+        """守护程序刚启动：若是登录后不久（计划任务登录触发器拉起），等音频设备就绪后播登录音。同一次登录只播一次。"""
+        try:
+            trig = self._find_trigger("logon")
+            if not trig or trig.get("enabled") is False:
+                return
+            marker, shell_started = shell_info()
+            if not marker or shell_started is None or time.time() - shell_started > LOGON_WINDOW:
+                return                  # 不是刚登录（手动重启 / 看门狗重启）
+            if LOGON_MARKER.exists() and LOGON_MARKER.read_text(encoding="utf-8").strip() == marker:
+                return                  # 这次登录已经播过
+            wait_audio_ready(30)
+            time.sleep(0.8)
+            wav = self._trigger_wav("logon")
+            if wav is not None and wav.exists() and self.player.play(wav, "logon", cooldown=0):
+                log(f"登录 → 播放 {wav.name}")
+                LOGON_MARKER.write_text(marker, encoding="utf-8")
+        except Exception as ex:
+            log(f"logon error: {ex}")
 
     # ---------------- 最小化 / 最大化 / 还原 ----------------
     # 注册表的 Minimize / Maximize / RestoreUp / RestoreDown 只在程序走 WM_SYSCOMMAND 路径时才发声
@@ -638,18 +835,21 @@ class Daemon:
         proc = (process_name_from_hwnd(hwnd) or "").lower()
         if proc in {n.lower() for n in trig.get("ignore_processes", [])}:
             return
-        win = float(trig.get("global_window", 0.8))
+        # 合并窗口只针对“同一批量动作”（Win+D 显示桌面 / 还原全部里多个窗口的 MINIMIZESTART 几乎同毫秒到达）：
+        # global_window 默认 0.2s，比人手两次操作的间隔短得多，人为逐次最小化每次都响；
+        # same_window 是同窗口重复信号的防抖，默认 0.25s。
+        win = float(trig.get("global_window", 0.2))
+        same = float(trig.get("same_window", 0.25))
         now = time.time()
         with self._min_lock:
-            # 同一窗口在窗口期内的重复信号、以及多个窗口相继动作（Win+D 显示桌面 / 还原全部）只播一次
-            if now - self._min_last.get((tid, hwnd), 0.0) < win or now - self._min_global_last.get(tid, 0.0) < win:
+            if now - self._min_last.get((tid, hwnd), 0.0) < same or now - self._min_global_last.get(tid, 0.0) < win:
                 return
             self._min_last[(tid, hwnd)] = now
             self._min_global_last[tid] = now
             if len(self._min_last) > 256:
                 self._min_last = {k: t for k, t in self._min_last.items() if now - t < 60}
         wav = self._trigger_wav(tid)
-        if wav is not None and self.player.play(wav, tid, cooldown=0.4):
+        if wav is not None and self.player.play(wav, tid, cooldown=0.15):
             log(f"窗口{'最小化' if tid == 'minimize' else '还原'} {proc or '?'} hwnd={hwnd} → 播放 {wav.name}")
 
     def _check_zoom(self, hwnd) -> None:
@@ -671,7 +871,7 @@ class Daemon:
             return
         proc = process_name_from_hwnd(hwnd) or "?"
         wav = self._trigger_wav(tid)
-        if wav is not None and self.player.play(wav, tid, cooldown=1.0):
+        if wav is not None and self.player.play(wav, tid, cooldown=0.45):
             log(f"窗口{'最大化' if zoomed else '取消最大化'} {proc} hwnd={hwnd} → 播放 {wav.name}")
 
     def install_hooks(self):
@@ -687,26 +887,26 @@ class Daemon:
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         )
         self._hooks.append(h)
+        h = user32.SetWinEventHook(
+            EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, None,
+            self._start_callback, 0, 0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+        self._hooks.append(h)
 
-    def run(self):
-        # 单实例：检查已有守护进程
-        if PID_FILE.exists():
-            try:
-                old = int(PID_FILE.read_text(encoding="utf-8").strip())
-                r = subprocess.run(["tasklist", "/FI", f"PID eq {old}", "/NH"],
-                                   capture_output=True)
-                out = r.stdout.decode("mbcs", "replace")
-                if str(old) in out:
-                    log(f"已有守护进程 pid={old} 在运行，本实例退出")
-                    return
-            except Exception:
-                pass
+    def run(self, mutex=None) -> None:
+        self._mutex = mutex if mutex is not None else acquire_single_instance()
+        if self._mutex is None:
+            return                      # 已有实例（看门狗 / 登录触发器重复拉起），静默退出
         PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
         log(f"daemon started pid={os.getpid()}")
+        try:
+            self._session_hwnd = create_session_window(self._wndproc)
+        except Exception as ex:
+            log(f"会话窗口创建失败（关机音将不可用）: {ex}")
         self.install_hooks()
-        if self._winkey_trigger:
-            threading.Thread(target=self._winkey_loop, daemon=True).start()
-        # 前台轮询兜底（UWP 子窗口晚挂上的情况）
+        threading.Thread(target=self._logon_loop, daemon=True).start()
+        # 前台轮询兜底（UWP 子窗口晚挂上的情况）；同时轮询开始菜单 / 前台窗口最大化状态
         threading.Thread(target=self._foreground_poll_loop, daemon=True).start()
         if self.exit_merger and self._exit_trigger:
             self._exit_watcher = ProcessExitWatcher(self._on_process_exit, self.exit_merger)
@@ -740,7 +940,7 @@ class Daemon:
 # 控制命令
 # ----------------------------------------------------------------------------
 def autostart_command(debug: bool = False) -> str:
-    """构造自启命令。优先用 Python3148（装有 psutil/wmi/comtypes），否则用当前解释器。"""
+    """构造启动命令。优先用 Python3148（装有 psutil/wmi/comtypes），否则用当前解释器。"""
     script = BASE_DIR / "settings_sound_daemon.pyw"
     candidates = [r"D:\Application\Python3148\pythonw.exe", Path(sys.executable).with_name("pythonw.exe")]
     exe = next((c for c in candidates if Path(c).exists()), sys.executable)
@@ -750,36 +950,184 @@ def autostart_command(debug: bool = False) -> str:
     return cmd
 
 
-def install_autostart():
-    import winreg
-    cmd = autostart_command()
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-        winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, cmd)
-    print(f"[开机自启] 已写入 HKCU\\{RUN_KEY}\\{RUN_NAME}")
-    print(f"    {cmd}")
-
-
-def remove_autostart():
-    import winreg
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-            winreg.DeleteValue(k, RUN_NAME)
-        print("[开机自启] 已移除")
-    except FileNotFoundError:
-        print("[开机自启] 未设置，无需移除")
+def _schtasks(*args) -> tuple[int, str]:
+    return _run_quiet(["schtasks", *args])
 
 
 def _run_quiet(cmd: list[str]) -> tuple[int, str]:
     import subprocess
     try:
-        r = subprocess.run(cmd, capture_output=True, timeout=10)
+        r = subprocess.run(cmd, capture_output=True, timeout=20)
         out = r.stdout.decode("mbcs", "replace") + r.stderr.decode("mbcs", "replace")
         return r.returncode, out
     except Exception as ex:
         return -1, str(ex)
 
 
+def current_user_sid() -> str:
+    rc, out = _run_quiet(["whoami", "/user", "/fo", "csv", "/nh"])
+    try:
+        return out.strip().split(",")[1].strip().strip('"')
+    except Exception:
+        return ""
+
+
+def autostart_command_parts() -> tuple[str, str]:
+    """(pythonw.exe 路径, 其余参数)：给计划任务用。"""
+    exe, _, rest = autostart_command().partition(" ")
+    return exe.strip('"'), rest
+
+
+def task_xml(exe: str, args: str) -> str:
+    """计划任务定义：登录立即启动 + 崩溃后 1 分钟重启 + 每 5 分钟看门狗（已在运行则由单实例互斥量直接退出）
+    + 不限制运行时长 + 电池模式也运行。"""
+    from xml.sax.saxutils import escape
+    sid = current_user_sid()
+    user_xml = f"<UserId>{escape(sid)}</UserId>" if sid else ""
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>千恋＊万花 Windows 系统音效守护程序：登录即启动、崩溃自动重启、每 5 分钟看门狗。由 sound_manager.pyw / settings_sound_daemon.pyw --install 创建。</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      {user_xml}
+    </LogonTrigger>
+    <TimeTrigger>
+      <Repetition>
+        <Interval>PT5M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>{now}</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      {user_xml}
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{escape(exe)}</Command>
+      <Arguments>{escape(args)}</Arguments>
+      <WorkingDirectory>{escape(str(BASE_DIR))}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
+def task_installed() -> bool:
+    return _schtasks("/query", "/tn", TASK_NAME)[0] == 0
+
+
+def task_enabled() -> bool:
+    rc, out = _schtasks("/query", "/tn", TASK_NAME, "/fo", "csv", "/nh")
+    if rc != 0:
+        return False
+    return "disabled" not in out.lower() and "已禁用" not in out
+
+
+def enable_task(enable: bool) -> None:
+    if task_installed():
+        _schtasks("/change", "/tn", TASK_NAME, "/enable" if enable else "/disable")
+
+
+def remove_run_key(quiet: bool = False) -> None:
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, RUN_NAME)
+        if not quiet:
+            print("[自启] 已移除 HKCU Run 项")
+    except OSError:
+        pass
+
+
+def install_autostart() -> bool:
+    """安装计划任务（取代 HKCU Run：Run 项会被 Windows 延迟十几秒才启动，赶不上开机登录音）。"""
+    exe, args = autostart_command_parts()
+    xml_path = BASE_DIR / "daemon_task.xml"
+    xml_path.write_text(task_xml(exe, args), encoding="utf-16")
+    rc, out = _schtasks("/create", "/tn", TASK_NAME, "/xml", str(xml_path), "/f")
+    if rc != 0:
+        print(f"[自启] 计划任务创建失败（rc={rc}）: {out.strip()}")
+        print("[自启] 回退到 HKCU Run 方式")
+        winreg_create_run()
+        print(f"[自启] 已写入 HKCU Run：{autostart_command()}")
+        return False
+    remove_run_key(quiet=True)
+    print(f"[自启] 已创建计划任务 {TASK_NAME}：登录即启动、崩溃 1 分钟内重启、每 5 分钟看门狗、无运行时长上限")
+    return True
+
+
+def winreg_create_run():
+    import winreg
+    k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY)
+    winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, autostart_command())
+    return k
+
+
+def remove_autostart() -> None:
+    if task_installed():
+        _schtasks("/delete", "/tn", TASK_NAME, "/f")
+        print(f"[自启] 已删除计划任务 {TASK_NAME}")
+    remove_run_key(quiet=True)
+    print("[自启] 已移除")
+
+
+def autostart_status() -> str:
+    """'计划任务·已启用' / '计划任务·已停用' / 'HKCU Run' / '未设置'。"""
+    if task_installed():
+        return "计划任务·已启用" if task_enabled() else "计划任务·已停用"
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, RUN_NAME)
+        return "HKCU Run"
+    except OSError:
+        return "未设置"
+
+
+def start_via_task() -> bool:
+    """通过计划任务拉起（这样 Task Scheduler 会负责崩溃重启）；没装任务返回 False，由调用方直接启动。"""
+    if not task_installed():
+        return False
+    enable_task(True)
+    return _schtasks("/run", "/tn", TASK_NAME)[0] == 0
+
+
 def stop_running() -> bool:
+    """停止守护程序，并暂停计划任务（否则看门狗 / 崩溃重启会在 1～5 分钟内把它拉起来）。"""
+    enable_task(False)
     if not PID_FILE.exists():
         return False
     try:
@@ -828,7 +1176,10 @@ def main(argv=None) -> int:
     if args.status:
         print("运行中" if is_running() else "未运行")
         return 0
-    Daemon().run()
+    mutex = acquire_single_instance()
+    if mutex is None:
+        return 0                # 已有实例在运行（看门狗重复拉起）
+    Daemon().run(mutex)
     return 0
 
 
