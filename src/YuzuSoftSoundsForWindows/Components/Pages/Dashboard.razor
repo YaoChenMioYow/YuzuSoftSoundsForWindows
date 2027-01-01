@@ -1,0 +1,941 @@
+@implements IDisposable
+@inject AppState State
+@inject ISoundSchemeService Schemes
+@inject ISoundManagerService Manager
+@inject IAudioPrepService AudioPrep
+@inject IAudioPlayerService Player
+@inject IDaemonControlService Daemon
+@inject IArchiveExtractorService Extractor
+@inject IFolderPickerService Picker
+
+<div style="display:flex;flex-direction:column;height:100%;min-height:0">
+    <div class="page-body" style="flex:1 1 auto">
+        @* 标题 + 右侧工具栏（唯一主按钮 + 图标按钮） *@
+        <div class="page-header">
+            <div class="page-title-group">
+                <h1 class="page-title">@AppState.TabTitle(Tab)</h1>
+                @if (Tab == "overview")
+                {
+                    <div class="page-summary">
+                        <span>@_preview.SchemeName</span>
+                        <span class="muted">·</span>
+                        <span>角色：@(_isRandom ? "随机（" + PoolText + "）" : CharacterCatalog.NameOf(SelectedCharacterId))</span>
+                        <FluentBadge Appearance="Appearance.Lightweight">
+                            @(_isDirty ? "未应用更改" : "已应用")
+                        </FluentBadge>
+                    </div>
+                }
+            </div>
+            <div class="toolbar">
+                @if (Tab is "overview" or "characters" or "random" or "triggers")
+                {
+                    <FluentButton Appearance="Appearance.Accent" OnClick="AskApply" Disabled="@_busy" Loading="@(_busy && _busyKind == "apply")">
+                        应用当前选择
+                    </FluentButton>
+                }
+                @if (Tab == "overview")
+                {
+                    @if (_isRandom)
+                    {
+                        <FluentButton Appearance="Appearance.Stealth" IconOnly="true" IconStart="@(new Icons.Regular.Size20.ArrowShuffle())"
+                                      Tooltip="重新洗牌" AriaLabel="重新洗牌" OnClick="AskShuffle" Disabled="@_busy" />
+                    }
+                    <FluentButton Appearance="Appearance.Stealth" IconOnly="true" IconStart="@(new Icons.Regular.Size20.Play())"
+                                  Tooltip="@(_selectedRow != null ? "试听选中项" : "试听系统设置语音")" AriaLabel="试听" OnClick="PreviewSelectedOrSystem" Disabled="@_busy" />
+                    <FluentButton Appearance="Appearance.Stealth" IconOnly="true" IconStart="@(new Icons.Regular.Size20.FolderOpen())"
+                                  Tooltip="打开数据目录" AriaLabel="打开数据目录" OnClick="() => OpenFolder(State.Paths.DataDir)" />
+                    <FluentButton Appearance="Appearance.Stealth" IconOnly="true" IconStart="@(new Icons.Regular.Size20.ArrowClockwise())"
+                                  Tooltip="刷新状态" AriaLabel="刷新状态" OnClick="RefreshAll" Disabled="@_busy" />
+                }
+                @if (Tab is "characters" or "random")
+                {
+                    <FluentButton Appearance="Appearance.Stealth" IconOnly="true" IconStart="@(new Icons.Regular.Size20.Play())"
+                                  Tooltip="试听系统设置语音" AriaLabel="试听" OnClick="PreviewSystemVoice" Disabled="@_busy" />
+                }
+            </div>
+        </div>
+
+        @if (!string.IsNullOrEmpty(_hint))
+        {
+            <div style="margin-bottom:12px">
+                <FluentMessageBar Intent="@_hintIntent" AllowDismiss="true" OnDismiss="() => _hint = null">@_hint</FluentMessageBar>
+            </div>
+        }
+
+        @switch (Tab)
+        {
+            case "overview":
+                @RenderOverview()
+                break;
+            case "characters":
+                @RenderCharacters()
+                break;
+            case "random":
+                @RenderRandom()
+                break;
+            case "triggers":
+                @RenderTriggers()
+                break;
+            case "daemon":
+                @RenderDaemon()
+                break;
+            case "report":
+                @RenderReport()
+                break;
+            case "restore":
+                @RenderRestore()
+                break;
+        }
+    </div>
+
+    @* 底部状态栏：只保留守护运行状态与状态刷新频率，可折叠 *@
+    <div class="statusbar @(_statusCollapsed ? "collapsed" : "")">
+        @if (!_statusCollapsed)
+        {
+            <div class="row" style="gap:16px">
+                <div class="statusbar-item">
+                    <FluentIcon Value="@(new Icons.Regular.Size20.Shield())" Width="14px" Style="vertical-align:middle" />
+                    <span>守护：@( _daemonRunning ? $"运行中{( _daemonPid.HasValue ? "（PID " + _daemonPid.Value + "）" : "" )}" : "未运行")</span>
+                </div>
+                <span class="muted">自启：@_autostartText</span>
+                <span class="muted">·</span>
+                <span class="muted">状态每 5 秒检查</span>
+            </div>
+        }
+        <button class="statusbar-toggle" @onclick="() => _statusCollapsed = !_statusCollapsed" title="@(_statusCollapsed ? "显示状态栏" : "隐藏状态栏")">
+            <FluentIcon Value="@((Icon)(_statusCollapsed ? new Icons.Regular.Size20.ChevronUp() : new Icons.Regular.Size20.ChevronDown()))" Width="14px" />
+            <span>@(_statusCollapsed ? "状态" : "")</span>
+        </button>
+    </div>
+</div>
+
+@* 确认对话框 *@
+<ConfirmDialog Visible="_confirmVisible" Title="@_confirmTitle" Message="@_confirmMessage" ConfirmText="@_confirmText"
+               Busy="@_busy" OnResult="OnConfirmResult" />
+
+<TriggerEditorDialog Visible="_editorVisible" Existing="_editing"
+                     Tags="Schemes.EnabledTags()" AllExisting="_custom"
+                     OnSaved="OnTriggerSaved" OnCancel="() => _editorVisible = false" />
+
+<ConfirmDialog Visible="_deleteTriggerExe != null" Title="删除触发器"
+               Message="@($"确定删除程序 {_deleteTriggerExe} 的自定义触发器？应用后才会从守护程序移除。")"
+               ConfirmText="删除" OnResult="OnDeleteTriggerResult" />
+
+@code {
+    [Parameter] public string InitialTab { get; set; } = "overview";
+    private string Tab => State.Tab;
+
+    private bool _busy;
+    private string _busyKind = "";
+    private string? _hint;
+    private MessageIntent _hintIntent = MessageIntent.Info;
+
+    private string _select = "roka";
+    private int _interval = 30;
+    private HashSet<string> _pool = new(StringComparer.OrdinalIgnoreCase);
+    private List<CustomTrigger> _custom = new();
+    private List<CustomTrigger> _appliedCustom = new();
+
+    private SchemeDocument _preview = new();
+    private List<SoundStatusRow> _rows = new();
+    private bool _isDirty;
+    private IReadOnlyDictionary<string, int> _voiceCounts = new Dictionary<string, int>();
+
+    private string _search = "";
+    private string _filter = "all";
+    private bool _isRandom => _select == "random";
+    private string SelectedCharacterId => _select == "random" ? (Schemes.LoadState().Character ?? "roka") : _select;
+    private string PoolText
+    {
+        get
+        {
+            var p = Schemes.NormalizePool(_pool);
+            return p.Count == 0 ? $"全部 {CharacterCatalog.Ids.Count} 人" : $"{p.Count} 人";
+        }
+    }
+
+    private SoundStatusRow? _selectedRow;
+    private int _appliedEvents;
+    private int _totalEvents = 72;
+
+    private bool _daemonRunning;
+    private int? _daemonPid;
+    private string _autostartText = "未知";
+    private bool _statusCollapsed;
+
+    private System.Threading.Timer? _statusTimer;
+
+    // 对话框状态
+    private bool _confirmVisible;
+    private string _confirmTitle = "";
+    private string _confirmMessage = "";
+    private string _confirmText = "确定";
+    private string _confirmAction = "";
+
+    private bool _editorVisible;
+    private CustomTrigger? _editing;
+    private string? _deleteTriggerExe;
+
+    private string? _reportMd;
+    private string _selectedCharForPreview => SelectedCharacterId;
+
+    protected override void OnInitialized()
+    {
+        _select = InitialStateModeAndChar(out _interval, out _pool, out _custom);
+        State.RefreshReadiness();
+        RefreshPreview();
+        RefreshStatusOnly();
+        _statusTimer = new System.Threading.Timer(_ => _ = InvokeAsync(RefreshStatusOnly), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+    }
+
+    private string InitialStateModeAndChar(out int interval, out HashSet<string> pool, out List<CustomTrigger> custom)
+    {
+        var st = Schemes.LoadState();
+        interval = st.RotateInterval;
+        pool = new HashSet<string>(Schemes.NormalizePool(st.RandomPool), StringComparer.OrdinalIgnoreCase);
+        custom = st.CustomTriggers.ToList();
+        _appliedCustom = CurrentAppliedCustom();
+        return st.Mode == "random" ? "random" : (st.Character ?? Schemes.DefaultCharacter);
+    }
+
+    private List<CustomTrigger> CurrentAppliedCustom()
+    {
+        var applied = Manager.CurrentScheme();
+        return applied != null ? Schemes.SchemeCustomTriggers(applied) : new List<CustomTrigger>();
+    }
+
+    private void RefreshPreview()
+    {
+        try
+        {
+            var mode = _select == "random" ? "random" : "fixed";
+            var ch = SelectedCharacterId;
+            _preview = Schemes.Render(mode, ch, _interval, pool: _pool.ToList(), custom: _custom);
+            _rows = Manager.CollectStatus(_preview)
+                .OrderBy(r => r.Kind == "系统事件" && r.CharVariant ? 0 : r.Kind == "触发器" ? 1 : 2)
+                .ToList();
+            _voiceCounts = Extractor.VoiceCountByCharacter();
+
+            var applied = Manager.CurrentScheme();
+            var appliedCount = 0;
+            if (applied != null)
+            {
+                foreach (var r in Manager.CollectStatus(applied))
+                    if (r.Kind == "系统事件" && r.Applied == true) appliedCount++;
+            }
+            _appliedEvents = appliedCount;
+            _totalEvents = _rows.Count(r => r.Kind == "系统事件");
+
+            _appliedCustom = CurrentAppliedCustom();
+            _isDirty = ComputeDirty(applied);
+        }
+        catch (Exception ex)
+        {
+            _hint = "刷新预览失败：" + ex.Message;
+            _hintIntent = MessageIntent.Error;
+        }
+    }
+
+    private bool ComputeDirty(SchemeDocument? applied)
+    {
+        if (applied == null) return true;
+        var mode = _select == "random" ? "random" : "fixed";
+        if (applied.ModeOrDefault != mode) return true;
+        if (mode == "fixed" && applied.Character != SelectedCharacterId) return true;
+        if (mode == "random")
+        {
+            if (!Schemes.NormalizePool(applied.RandomPool).SequenceEqual(Schemes.NormalizePool(_pool))) return true;
+            if ((applied.RandomRotateInterval ?? 30) != _interval) return true;
+        }
+        if (_custom.Count != _appliedCustom.Count) return true;
+        foreach (var c in _custom)
+        {
+            var b = _appliedCustom.FirstOrDefault(x => x.Exe == c.Exe);
+            if (b == null || b.Tag != c.Tag || b.File != c.File || b.Enabled != c.Enabled) return true;
+        }
+        return false;
+    }
+
+    private void RefreshStatusOnly()
+    {
+        try
+        {
+            var ds = Daemon.GetStatus();
+            _daemonRunning = ds.Running;
+            _daemonPid = ds.Pid;
+            _autostartText = ds.AutostartText;
+            State.SetDaemonStatus(ds);
+        }
+        catch
+        {
+            _daemonRunning = false;
+        }
+        StateHasChanged();
+    }
+
+    private void RefreshAll()
+    {
+        State.RefreshReadiness();
+        RefreshPreview();
+        RefreshStatusOnly();
+        StateHasChanged();
+    }
+
+    // ------------------------------------------------------------------ 应用 / 洗牌 / 恢复
+    private void AskApply()
+    {
+        var who = _select == "random" ? $"随机角色（{PoolText}，每 {_interval} 秒轮换）" : $"{CharacterCatalog.NameOf(SelectedCharacterId)}（{SelectedCharacterId}）";
+        ShowConfirm("应用当前选择",
+            $"将把 Windows 系统音效切换为：{who}。\n\n• 首次应用需要几十秒预转码，之后切换会很快\n• 仅修改当前用户注册表（HKCU），首次应用自动备份原始设置\n• 应用后会重启守护程序加载新方案",
+            "应用", "apply");
+    }
+
+    private void AskShuffle()
+    {
+        ShowConfirm("重新洗牌", "重新随机分配各角色语音事件的初始指向（仍在当前随机池内），并应用到系统。", "洗牌", "shuffle");
+    }
+
+    private void AskRestore()
+    {
+        ShowConfirm("恢复原始系统音效",
+            "将把 72 个系统事件的注册表设置写回首次使用前的备份，并停止守护程序。\n\n• 不会删除解包出的游戏音频和已转换的 WAV 缓存\n• 此操作可在以后通过重新“应用当前选择”再次启用音效",
+            "确认恢复", "restore");
+    }
+
+    private void AskStopDaemon()
+    {
+        ShowConfirm("停止守护程序", "停止后台守护程序并暂停开机自启（避免看门狗自动拉起）。系统事件音效仍然有效，但程序触发、窗口状态等触发音不再播放。", "停止", "stop-daemon");
+    }
+
+    private void ShowConfirm(string title, string message, string okText, string action)
+    {
+        _confirmTitle = title;
+        _confirmMessage = message;
+        _confirmText = okText;
+        _confirmAction = action;
+        _confirmVisible = true;
+    }
+
+    private async Task OnConfirmResult(bool ok)
+    {
+        _confirmVisible = false;
+        if (!ok) return;
+        switch (_confirmAction)
+        {
+            case "apply": await RunApplyAsync(false); break;
+            case "shuffle": await RunApplyAsync(true); break;
+            case "restore": await RunRestoreAsync(); break;
+            case "stop-daemon": await RunDaemonActionAsync("stop"); break;
+        }
+    }
+
+    private async Task RunApplyAsync(bool shuffle)
+    {
+        if (_busy) return;
+        _busy = true;
+        _busyKind = "apply";
+        _hint = null;
+        StateHasChanged();
+        try
+        {
+            var mode = _select == "random" ? "random" : "fixed";
+            var ch = SelectedCharacterId;
+            var pool = Schemes.NormalizePool(_pool).ToList();
+            var custom = _custom.ToList();
+
+            PrepareResult? prep;
+            List<string> warnings;
+            if (shuffle)
+            {
+                var rng = new Random();
+                var choices = Schemes.PoolChoices(pool);
+                var assignments = new Dictionary<string, string>();
+                foreach (var e in Schemes.LoadTemplate().Events.Where(e => e.CharVariant == true))
+                    assignments[e.Key] = choices[rng.Next(choices.Count)];
+                foreach (var t in Schemes.LoadTemplate().Triggers.Where(t => t.CharVariant == true))
+                    assignments[t.Id] = choices[rng.Next(choices.Count)];
+                var sch = Schemes.Render(mode, ch, _interval, assignments: assignments, pool: pool, custom: custom);
+                Manager.WriteSchemeFile(sch);
+                prep = await Manager.PrepareCurrentAsync(sch);
+                var appliedRes = Manager.ApplySchemeToRegistry(sch);
+                warnings = appliedRes.Warnings;
+                Schemes.SaveState(new ManagerState { Mode = mode, Character = ch, RotateInterval = _interval, RandomPool = pool, CustomTriggers = custom });
+            }
+            else
+            {
+                var res = await Manager.ApplyModeAsync(mode, ch, _interval, pool, custom);
+                prep = res.Prepare;
+                warnings = res.Warnings;
+            }
+
+            var daemonOk = await Daemon.RestartAsync();
+            RefreshPreview();
+            RefreshStatusOnly();
+            State.RefreshStatus();
+
+            if (warnings.Count > 0 || (prep?.Failed.Count ?? 0) > 0)
+            {
+                _hintIntent = MessageIntent.Warning;
+                _hint = $"已应用，但有 {warnings.Count + (prep?.Failed.Count ?? 0)} 项警告：{warnings.FirstOrDefault() ?? prep?.Failed.FirstOrDefault()?.Path}";
+            }
+            else
+            {
+                State.Notify(mode == "random" ? "已切换到随机角色模式" : $"已切换到 {CharacterCatalog.NameOf(ch)}",
+                    daemonOk ? NoticeLevelUI.Success : NoticeLevelUI.Warning);
+            }
+        }
+        catch (Exception ex)
+        {
+            _hintIntent = MessageIntent.Error;
+            _hint = "应用失败：" + ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            _busyKind = "";
+            StateHasChanged();
+        }
+    }
+
+    private async Task RunRestoreAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        _busyKind = "restore";
+        StateHasChanged();
+        try
+        {
+            var res = Manager.RestoreBaseline();
+            await Daemon.StopAsync();
+            RefreshStatusOnly();
+            RefreshPreview();
+            State.Notify($"已恢复 {res.Restored} 项系统事件原始音效", NoticeLevelUI.Success);
+        }
+        catch (Exception ex)
+        {
+            _hintIntent = MessageIntent.Error;
+            _hint = "恢复失败：" + ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            _busyKind = "";
+            StateHasChanged();
+        }
+    }
+
+    private async Task RunDaemonActionAsync(string action)
+    {
+        if (_busy) return;
+        _busy = true;
+        _busyKind = "daemon";
+        StateHasChanged();
+        try
+        {
+            var ok = action switch
+            {
+                "start" => await Daemon.StartAsync(),
+                "stop" => await Daemon.StopAsync(),
+                _ => await Daemon.RestartAsync(),
+            };
+            State.Notify(ok ? $"守护程序操作完成（{ActionName(action)}）" : $"守护程序{ActionName(action)}未成功", ok ? NoticeLevelUI.Success : NoticeLevelUI.Warning);
+        }
+        catch (Exception ex)
+        {
+            _hintIntent = MessageIntent.Error;
+            _hint = "守护操作失败：" + ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            _busyKind = "";
+            RefreshStatusOnly();
+        }
+    }
+
+    private static string ActionName(string a) => a switch { "start" => "启动", "stop" => "停止", _ => "重启" };
+
+    // ------------------------------------------------------------------ 播放试听
+    private void PreviewSelectedOrSystem()
+    {
+        if (_selectedRow != null) PreviewRow(_selectedRow);
+        else PreviewSystemVoice();
+    }
+
+    private void PreviewSystemVoice()
+    {
+        var ch = _select == "random"
+            ? Schemes.PoolChoices(Schemes.NormalizePool(_pool))[Random.Shared.Next(Schemes.PoolChoices(Schemes.NormalizePool(_pool)).Count)]
+            : SelectedCharacterId;
+        var wav = Path.Combine(State.Paths.WavDir, AudioPaths.VoiceVariantWavName(ch, "system"));
+        if (Player.Play(wav)) _hint = null;
+        else
+        {
+            _hint = $"还没有生成 {Path.GetFileName(wav)}，请先点击“应用当前选择”。";
+            _hintIntent = MessageIntent.Info;
+        }
+    }
+
+    private void PreviewRow(SoundStatusRow row)
+    {
+        if (row.Silent) { _hint = "静音事件（0 帧 WAV，无声音）"; _hintIntent = MessageIntent.Info; StateHasChanged(); return; }
+        var wav = row.WavPath;
+        if (row.Kind == "系统事件" && row.CharVariant && _select == "random")
+        {
+            var pool = Schemes.PoolChoices(Schemes.NormalizePool(_pool));
+            var ch = pool[Random.Shared.Next(pool.Count)];
+            wav = Path.Combine(State.Paths.WavDir, AudioPaths.VoiceVariantWavName(ch, row.Tag));
+        }
+        if (!Player.Play(wav))
+        {
+            _hint = $"还没有生成 {Path.GetFileName(wav)}，请先应用方案。";
+            _hintIntent = MessageIntent.Info;
+        }
+    }
+
+    private void PreviewTag(string tag)
+    {
+        var ch = _select == "random"
+            ? Schemes.PoolChoices(Schemes.NormalizePool(_pool))[Random.Shared.Next(Schemes.PoolChoices(Schemes.NormalizePool(_pool)).Count)]
+            : SelectedCharacterId;
+        var wav = Path.Combine(State.Paths.WavDir, AudioPaths.VoiceVariantWavName(ch, tag));
+        if (!Player.Play(wav))
+        {
+            _hint = $"还没有生成 {Path.GetFileName(wav)}，请先应用一次。";
+            _hintIntent = MessageIntent.Info;
+        }
+    }
+
+    private void PreviewTrigger(CustomTrigger c)
+    {
+        if (c.IsFile)
+        {
+            try
+            {
+                AudioPrep.EnsureCustomWav(c.File!, State.Paths.CustomSoundsDir);
+                Player.Play(Path.Combine(State.Paths.WavDir, AudioPrep.CustomFileWavName(c.File!)));
+            }
+            catch (Exception ex)
+            {
+                _hint = "试听失败：" + ex.Message;
+                _hintIntent = MessageIntent.Error;
+            }
+        }
+        else
+        {
+            PreviewTag(c.Tag ?? "text");
+        }
+    }
+
+    // ------------------------------------------------------------------ 选择交互
+    private void SelectCharacter(string id)
+    {
+        _select = id;
+        RefreshPreview();
+    }
+
+    private void SelectRandom() => SelectCharacter("random");
+
+    private void TogglePool(string id, bool checkedValue)
+    {
+        if (checkedValue) _pool.Add(id); else _pool.Remove(id);
+        RefreshPreview();
+    }
+
+    private void SetPoolAll(bool all)
+    {
+        _pool.Clear();
+        if (all) foreach (var c in CharacterCatalog.Ids) _pool.Add(c);
+        RefreshPreview();
+    }
+
+    private void OnIntervalChanged(int value)
+    {
+        _interval = Math.Clamp(value, 0, 3600);
+        RefreshPreview();
+    }
+
+    // ------------------------------------------------------------------ 自定义触发器
+    private void OpenAddTrigger() { _editing = null; _editorVisible = true; }
+    private void OpenEditTrigger(CustomTrigger c) { _editing = c; _editorVisible = true; }
+
+    private void OnTriggerSaved(CustomTrigger? saved)
+    {
+        _editorVisible = false;
+        _editing = null;
+        if (saved == null) return;
+        _custom.RemoveAll(c => c.Exe == saved.Exe);
+        _custom.Add(saved);
+        RefreshPreview();
+    }
+
+    private void ToggleTrigger(CustomTrigger c)
+    {
+        var item = _custom.FirstOrDefault(x => x.Exe == c.Exe);
+        if (item == null) return;
+        item.Enabled = !item.Enabled;
+        RefreshPreview();
+    }
+
+    private void OnDeleteTriggerResult(bool ok)
+    {
+        if (ok && _deleteTriggerExe != null)
+        {
+            _custom.RemoveAll(c => c.Exe == _deleteTriggerExe);
+            RefreshPreview();
+        }
+        _deleteTriggerExe = null;
+    }
+
+    // ------------------------------------------------------------------ 替换表单 / 目录
+    private void GenerateReport(bool openHtml = false)
+    {
+        try
+        {
+            var r = Manager.GenerateReport(Manager.CurrentScheme() ?? _preview);
+            _reportMd = File.Exists(r.MarkdownPath) ? File.ReadAllText(r.MarkdownPath) : "";
+            State.Notify("替换表单已生成", NoticeLevelUI.Success);
+            if (openHtml) _ = Picker.OpenFileAsync(r.HtmlPath);
+        }
+        catch (Exception ex)
+        {
+            _hint = "生成表单失败：" + ex.Message;
+            _hintIntent = MessageIntent.Error;
+        }
+    }
+
+    private async Task OpenReport(string kind)
+    {
+        var r = Manager.GenerateReport(Manager.CurrentScheme() ?? _preview);
+        var path = kind switch { "csv" => r.CsvPath, "html" => r.HtmlPath, _ => r.MarkdownPath };
+        await Picker.OpenFileAsync(path);
+    }
+
+    private async Task OpenFolder(string dir) => await Picker.OpenFolderAsync(dir);
+
+    private void ToggleAutostart()
+    {
+        try
+        {
+            if (_autostartText is "计划任务·已启用" or "HKCU Run")
+            {
+                Daemon.RemoveAutostart();
+                State.Notify("已取消开机自启", NoticeLevelUI.Info);
+            }
+            else
+            {
+                var ok = Daemon.InstallAutostart();
+                State.Notify(ok ? "已安装开机自启" : "安装开机自启失败", ok ? NoticeLevelUI.Success : NoticeLevelUI.Error);
+            }
+        }
+        catch (Exception ex)
+        {
+            _hint = "自启设置失败：" + ex.Message;
+            _hintIntent = MessageIntent.Error;
+        }
+        RefreshStatusOnly();
+    }
+
+    // ==================================================================
+    // 各标签视图
+    // ==================================================================
+    private IEnumerable<SoundStatusRow> FilteredRows()
+    {
+        IEnumerable<SoundStatusRow> q = _rows;
+        if (_filter == "events") q = q.Where(r => r.Kind == "系统事件");
+        else if (_filter == "triggers") q = q.Where(r => r.Kind == "触发器");
+        else if (_filter == "custom") q = q.Where(r => r.Custom);
+        if (!string.IsNullOrWhiteSpace(_search))
+        {
+            var s = _search.Trim();
+            q = q.Where(r => r.Display.Contains(s, StringComparison.OrdinalIgnoreCase)
+                          || r.Title.Contains(s, StringComparison.OrdinalIgnoreCase)
+                          || r.Source.Contains(s, StringComparison.OrdinalIgnoreCase));
+        }
+        return q;
+    }
+
+    private IQueryable<SoundStatusRow> GridRows => FilteredRows().AsQueryable();
+
+    private readonly List<SelectItem> _filterOptions = new()
+    {
+        new("all", "全部"),
+        new("events", "系统事件"),
+        new("triggers", "后台触发器"),
+        new("custom", "自定义触发器"),
+    };
+    private sealed record SelectItem(string Value, string Text);
+
+    private RenderFragment RenderOverview() => __builder =>
+    {
+        <div class="grid-frame" style="display:flex;flex-direction:column">
+            <div class="grid-toolbar">
+                <FluentSearch Value="@_search" ValueChanged="@((string v) => { _search = v ?? ""; })" Placeholder="搜索事件 / 文件名" Immediate="true" ImmediateDelay="200" />
+                <FluentSelect Items="_filterOptions" OptionText="@(o => o.Text)" OptionValue="@(o => o.Value)" Value="@_filter"
+                              ValueChanged="@((string v) => _filter = v ?? "all")" Width="148px" />
+                <span class="small muted grow" style="text-align:right">@FilteredRows().Count() 项</span>
+            </div>
+            <div class="grid-scroll" style="max-height:calc(100vh - 258px)">
+                <FluentDataGrid Items="@GridRows" RowSize="DataGridRowSize.Smaller" GridTemplateColumns="36% 10% 30% 11% 13%"
+                                OnRowClick="@((FluentDataGridRow<SoundStatusRow> r) => OnGridRowClick(r))"
+                                OnRowDoubleClick="@((FluentDataGridRow<SoundStatusRow> r) => OnGridRowDoubleClick(r))"
+                                ShowHover="true" Style="font-size:13px"
+                                RowClass="@((r) => r == _selectedRow ? "row-selected" : "")">
+                    <TemplateColumn Title="事件" Context="r">
+                        <span class="cell-ellipsis" title="@r.Why">@(r.Kind == "系统事件" ? r.Display : r.Title)</span>
+                    </TemplateColumn>
+                    <TemplateColumn Title="角色" Context="r">
+                        <span class="cell-ellipsis muted">@(CharacterLabel(r))</span>
+                    </TemplateColumn>
+                    <TemplateColumn Title="文件" Context="r">
+                        <span class="cell-ellipsis mono" title="@Path.GetFileName(r.WavPath)">@(r.Silent ? "静音" : Path.GetFileName(r.WavPath))</span>
+                    </TemplateColumn>
+                    <TemplateColumn Title="时长" Align="Align.End" Context="r">
+                        <span class="muted">@(r.Silent ? "—" : r.Duration.ToString("0.00") + "s")</span>
+                    </TemplateColumn>
+                    <TemplateColumn Title="状态" Context="r">
+                        @if (r.Kind == "系统事件")
+                        {
+                            <span class="small">@(r.Applied == true ? "已应用" : "未应用")</span>
+                        }
+                        else
+                        {
+                            <span class="small muted">@(r.Custom && !r.Enabled ? "已停用" : "后台")</span>
+                        }
+                    </TemplateColumn>
+                </FluentDataGrid>
+            </div>
+        </div>
+    };
+
+    private void OnGridRowClick(FluentDataGridRow<SoundStatusRow> r)
+    {
+        if (r.Item is SoundStatusRow item) _selectedRow = item;
+    }
+
+    private void OnGridRowDoubleClick(FluentDataGridRow<SoundStatusRow> r)
+    {
+        if (r.Item is SoundStatusRow item) { _selectedRow = item; PreviewRow(item); }
+    }
+
+    private string CharacterLabel(SoundStatusRow r)
+    {
+        if (r.Kind != "系统事件" || !r.CharVariant) return "—";
+        return _select == "random" ? "随机" : CharacterCatalog.NameOf(r.Character);
+    }
+
+    private RenderFragment RenderCharacters() => __builder =>
+    {
+        <div class="section">
+            <p class="section-sub">选择一名固定角色或随机模式，然后点击右上角“应用当前选择”。</p>
+            <div class="choice-grid">
+                @foreach (var c in CharacterCatalog.All)
+                {
+                    var selected = _select == c.Id;
+                    var count = _voiceCounts.TryGetValue(c.Id, out var n) ? n : 0;
+                    <button type="button" class="choice-item @(selected ? "selected" : "")" @onclick="() => SelectCharacter(c.Id)">
+                        <span class="choice-check">
+                            @if (selected)
+                            {
+                                <FluentIcon Value="@(new Icons.Regular.Size20.CheckmarkCircle())" Width="16px" Color="@Color.Accent" />
+                            }
+                        </span>
+                        <span class="name">@c.Name</span>
+                        <span class="meta">@count 个语音</span>
+                    </button>
+                }
+                <button type="button" class="choice-item @(_select == "random" ? "selected" : "")" @onclick="SelectRandom">
+                    <span class="choice-check">
+                        @if (_select == "random")
+                        {
+                            <FluentIcon Value="@(new Icons.Regular.Size20.CheckmarkCircle())" Width="16px" Color="@Color.Accent" />
+                        }
+                    </span>
+                    <span class="name">随机角色</span>
+                    <span class="meta">从随机池抽取</span>
+                </button>
+            </div>
+        </div>
+        <div class="section">
+            <hr class="divider" />
+            <div class="small muted">当前选择：@(_select == "random" ? $"随机模式（{PoolText}，间隔 {_interval} 秒）" : $"{CharacterCatalog.NameOf(SelectedCharacterId)}（{SelectedCharacterId}）")</div>
+            <div class="small muted" style="margin-top:4px">当前已应用：@(_appliedEvents)/@_totalEvents 个系统事件指向本方案缓存</div>
+        </div>
+    };
+
+    private RenderFragment RenderRandom() => __builder =>
+    {
+        <div class="section">
+            <p class="section-sub">随机池为空时随机全部 10 名角色；守护程序触发音每次播放随机，注册表事件按间隔轮换。</p>
+            <div class="row wrap" style="margin-bottom:16px">
+                <FluentSwitch Value="@(_select == "random")" ValueChanged="@((bool v) => { if (v) SelectRandom(); else SelectCharacter(SelectedCharacterId); })" Label="使用随机角色模式" />
+                <FluentSpacer />
+                <div class="row">
+                    <span class="small muted">注册表轮换间隔（秒）</span>
+                    <FluentNumberField TValue="int" Value="@_interval" ValueChanged="OnIntervalChanged" Min="0" Max="3600" Step="5" Style="width:100px" />
+                </div>
+                <FluentButton Appearance="Appearance.Outline" OnClick="() => SetPoolAll(true)" Disabled="@_busy">全选进池</FluentButton>
+                <FluentButton Appearance="Appearance.Outline" OnClick="() => SetPoolAll(false)" Disabled="@_busy">清空随机池</FluentButton>
+            </div>
+            <div class="surface" style="padding:12px 16px">
+                <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px">
+                    @foreach (var c in CharacterCatalog.All)
+                    {
+                        var cid = c.Id;
+                        <FluentCheckbox Value="_pool.Contains(cid)" ValueChanged="@((bool v) => TogglePool(cid, v))" Label="@(c.Name + "（" + c.Id + "）")" />
+                    }
+                </div>
+            </div>
+        </div>
+    };
+
+    private RenderFragment RenderTriggers() => __builder =>
+    {
+        <div class="section">
+            <div class="row between" style="margin-bottom:12px">
+                <p class="section-sub" style="margin:0">打开某个程序（前台窗口切换）时播放指定语音。同一进程名只保留一条规则。</p>
+                <FluentButton Appearance="Appearance.Neutral" IconStart="@(new Icons.Regular.Size20.Add())" OnClick="OpenAddTrigger" Disabled="@_busy">添加触发器</FluentButton>
+            </div>
+
+            @if (_custom.Count == 0)
+            {
+                <div class="surface small muted">暂无自定义触发器。点击“添加触发器”添加程序规则。</div>
+            }
+            else
+            {
+                <div class="grid-frame">
+                    <div class="grid-scroll" style="max-height:300px;min-height:0">
+                        <FluentDataGrid Items="@_custom.AsQueryable()" RowSize="DataGridRowSize.Small" GridTemplateColumns="1.1fr 1.8fr 1fr 90px 180px">
+                            <PropertyColumn Property="@(c => c.Exe)" Title="程序" />
+                            <TemplateColumn Title="语音" Context="c">
+                                <span class="cell-ellipsis">@(c.IsFile ? c.File : CharacterCatalog.TagOption(c.Tag ?? ""))</span>
+                            </TemplateColumn>
+                            <TemplateColumn Title="备注" Context="c">
+                                <span class="cell-ellipsis muted">@(string.IsNullOrEmpty(c.Note) ? "—" : c.Note)</span>
+                            </TemplateColumn>
+                            <TemplateColumn Title="状态" Context="c">
+                                <span class="small">@(c.Enabled ? "启用" : "停用")</span>
+                            </TemplateColumn>
+                            <TemplateColumn Title="操作" Context="c">
+                                <div class="row" style="gap:0">
+                                    <FluentButton Appearance="Appearance.Stealth" IconOnly="true" IconStart="@(new Icons.Regular.Size20.Play())" Tooltip="试听" OnClick="() => PreviewTrigger(c)" />
+                                    <FluentButton Appearance="Appearance.Stealth" IconOnly="true" IconStart="@(new Icons.Regular.Size20.Edit())" Tooltip="编辑" OnClick="() => OpenEditTrigger(c)" />
+                                    <FluentButton Appearance="Appearance.Stealth" IconOnly="true" IconStart="@(c.Enabled ? new Icons.Regular.Size20.EyeOff() : new Icons.Regular.Size20.Eye())" Tooltip="@(c.Enabled ? "停用" : "启用")" OnClick="() => ToggleTrigger(c)" />
+                                    <FluentButton Appearance="Appearance.Stealth" IconOnly="true" IconStart="@(new Icons.Regular.Size20.Delete())" Tooltip="删除" OnClick='() => _deleteTriggerExe = c.Exe' />
+                                </div>
+                            </TemplateColumn>
+                        </FluentDataGrid>
+                    </div>
+                </div>
+            }
+        </div>
+
+        <div class="section">
+            <h2 class="section-title">内置触发器</h2>
+            <div class="grid-frame">
+                <div class="grid-scroll" style="max-height:280px;min-height:0">
+                    <FluentDataGrid Items="@_preview.Triggers.Where(t => t.Custom != true).AsQueryable()" RowSize="DataGridRowSize.Small" GridTemplateColumns="1.2fr 1.3fr 1.3fr 2.2fr">
+                        <TemplateColumn Title="触发器" Context="t"><span class="cell-ellipsis">@t.TitleZh</span></TemplateColumn>
+                        <TemplateColumn Title="触发条件" Context="t"><span class="cell-ellipsis mono">@t.Match</span></TemplateColumn>
+                        <TemplateColumn Title="音频" Context="t"><span class="cell-ellipsis mono">@Path.GetFileName(t.Source)</span></TemplateColumn>
+                        <TemplateColumn Title="说明" Context="t"><span class="cell-ellipsis muted" title="@t.Why">@t.Why</span></TemplateColumn>
+                    </FluentDataGrid>
+                </div>
+            </div>
+        </div>
+    };
+
+    private RenderFragment RenderDaemon() => __builder =>
+    {
+        <div class="section">
+            <div class="row wrap" style="gap:12px;margin-bottom:8px">
+                <FluentIcon Value="@(new Icons.Regular.Size20.Shield())" Width="18px" Style="color:var(--accent-fill-rest)" />
+                <strong>@(_daemonRunning ? "守护程序正在运行" : "守护程序未运行")</strong>
+                @if (_daemonPid.HasValue)
+                {
+                    <span class="small muted">PID @_daemonPid.Value</span>
+                }
+                <span class="small muted">· 自启：@_autostartText</span>
+            </div>
+            <p class="section-sub">
+                负责：程序启动、开始菜单、登录/解锁、关机/注销、窗口最小化/最大化/还原、程序退出合并，以及随机角色轮换。
+            </p>
+            <div class="row wrap" style="margin-top:12px">
+                <FluentButton Appearance="Appearance.Neutral" IconStart="@(new Icons.Regular.Size20.Play())" OnClick='() => RunDaemonActionAsync("start")' Disabled="@(_busy || _daemonRunning)">启动</FluentButton>
+                <FluentButton Appearance="Appearance.Neutral" IconStart="@(new Icons.Regular.Size20.Stop())" OnClick="AskStopDaemon" Disabled="@(_busy || !_daemonRunning)">停止</FluentButton>
+                <FluentButton Appearance="Appearance.Neutral" IconStart="@(new Icons.Regular.Size20.ArrowClockwise())" OnClick='() => RunDaemonActionAsync("restart")' Disabled="@_busy">重启</FluentButton>
+                <FluentButton Appearance="Appearance.Outline" IconStart="@(new Icons.Regular.Size20.Settings())" OnClick="ToggleAutostart" Disabled="@_busy">
+                    @(_autostartText is "计划任务·已启用" or "HKCU Run" ? "取消开机自启" : "开启开机自启")
+                </FluentButton>
+                <FluentButton Appearance="Appearance.Stealth" OnClick="RefreshStatusOnly">刷新状态</FluentButton>
+            </div>
+        </div>
+
+        <div class="section">
+            <h2 class="section-title">守护日志</h2>
+            <div class="log-details" style="margin-top:0">
+                <div class="log-list" style="border-top:0;max-height:320px;min-height:120px">
+                    @{
+                        var lines = Daemon.ReadRecentLog(120).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                    }
+                    @if (lines.Length == 0)
+                    {
+                        <div class="log-line muted">暂无日志</div>
+                    }
+                    @foreach (var l in lines)
+                    {
+                        <div class="log-line">@l</div>
+                    }
+                </div>
+            </div>
+        </div>
+    };
+
+    private RenderFragment RenderReport() => __builder =>
+    {
+        <div class="section">
+            <p class="section-sub">生成 Markdown、CSV、HTML 三种格式的替换表单，列出每个系统事件与触发器的对应关系和理由。</p>
+            <div class="row wrap">
+                <FluentButton Appearance="Appearance.Neutral" IconStart="@(new Icons.Regular.Size20.ArrowClockwise())" OnClick="() => GenerateReport(false)">生成表单</FluentButton>
+                <FluentButton Appearance="Appearance.Outline" IconStart="@(new Icons.Regular.Size20.ArrowExportLtr())" OnClick='() => OpenReport("html")'>打开 HTML（可试听）</FluentButton>
+                <FluentButton Appearance="Appearance.Outline" OnClick='() => OpenReport("csv")'>打开 CSV</FluentButton>
+                <FluentButton Appearance="Appearance.Outline" OnClick='() => OpenReport("md")'>打开 Markdown</FluentButton>
+            </div>
+        </div>
+        <div class="section">
+            <div class="surface" style="max-height:420px;overflow:auto;padding:12px 16px">
+                @if (string.IsNullOrEmpty(_reportMd))
+                {
+                    <div class="small muted">点击上方“生成表单”查看预览。</div>
+                }
+                else
+                {
+                    <pre style="margin:0;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap">@_reportMd</pre>
+                }
+            </div>
+        </div>
+    };
+
+    private RenderFragment RenderRestore() => __builder =>
+    {
+        <div class="section">
+            <h2 class="section-title">恢复原始系统音效</h2>
+            <p class="section-sub" style="max-width:640px">
+                将当前用户的 72 个 Windows 声音事件恢复为首次应用本方案前的原始设置（读取 windows_sound_changer/backup/baseline_backup.json），并停止后台守护程序与开机自启。
+            </p>
+            <div class="row wrap">
+                <FluentButton Appearance="Appearance.Neutral" IconStart="@(new Icons.Regular.Size20.ArrowReset())" OnClick="AskRestore" Disabled="@_busy">
+                    恢复原始设置…
+                </FluentButton>
+                <FluentButton Appearance="Appearance.Outline" IconStart="@(new Icons.Regular.Size20.FolderOpen())" OnClick='() => OpenFolder(Path.Combine(State.Paths.DataDir, "backup"))'>
+                    查看备份目录
+                </FluentButton>
+            </div>
+        </div>
+    };
+
+    public void Dispose()
+    {
+        _statusTimer?.Dispose();
+    }
+}

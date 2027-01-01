@@ -1,0 +1,49 @@
+@inject AppState State
+
+<div class="home-root">
+    <div class="home-dots" aria-hidden="true"></div>
+    <div class="home-content">
+        <div class="home-kicker">Senren＊Banka · Windows Sounds</div>
+        <h1 class="home-title">千恋＊万花 · Windows 系统音效</h1>
+        <p class="home-lead">
+            把 Windows 的系统提示音与程序触发音，替换为你选择的《千恋＊万花》角色语音。
+        </p>
+        <div class="home-actions">
+            <FluentButton Appearance="Appearance.Accent" OnClick="Start" IconEnd="@(new Icons.Regular.Size20.ArrowRight())">
+                开始使用
+            </FluentButton>
+            @if (State.Readiness.IsReady)
+            {
+                <FluentButton Appearance="Appearance.Lightweight" OnClick='() => State.Go("dashboard")'>
+                    直接进入管理界面
+                </FluentButton>
+            }
+        </div>
+        <div style="margin-bottom:20px">
+            <FluentCheckbox Value="@_skipIntro" ValueChanged="OnSkipIntroChanged" Label="不再显示引导页，下次启动直接进入管理界面" />
+        </div>
+        <div class="home-footnote">
+            本应用不包含任何游戏音频素材。你需要拥有《千恋＊万花》正版游戏，并在下一步选择游戏目录本地解包音频；修改只作用于当前用户的 Windows 声音设置，可随时恢复。
+        </div>
+    </div>
+</div>
+
+@inject IAppSettingsService AppSettings
+
+@code {
+    private bool _skipIntro;
+
+    protected override void OnInitialized()
+    {
+        _skipIntro = AppSettings.Current.SkipIntro;
+        State.RefreshReadiness();
+    }
+
+    private void OnSkipIntroChanged(bool value)
+    {
+        _skipIntro = value;
+        AppSettings.SetSkipIntro(value);
+    }
+
+    private void Start() => State.Go("setup");
+}

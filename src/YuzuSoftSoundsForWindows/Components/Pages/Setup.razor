@@ -1,0 +1,421 @@
+@implements IDisposable
+@inject AppState State
+@inject IFolderPickerService Picker
+@inject IArchiveExtractorService Extractor
+@inject IAppSettingsService AppSettings
+
+<div class="setup-page">
+    <div class="page-header" style="margin-bottom:8px">
+        <div class="page-title-group">
+            <h1 class="page-title">音频准备</h1>
+            <p class="page-desc">从《千恋＊万花》游戏目录提取音频到本地目录，完成后进入管理界面。</p>
+        </div>
+        <div class="toolbar">
+            <FluentButton Appearance="Appearance.Lightweight" OnClick='() => State.Go("home")' Disabled="@_extracting">返回介绍</FluentButton>
+            @if (State.Readiness.IsReady)
+            {
+                <FluentButton Appearance="Appearance.Accent" OnClick="GoDashboard">进入管理界面</FluentButton>
+            }
+        </div>
+    </div>
+
+    <div class="timeline">
+        <div class="timeline-step @NodeClass(1)">
+            <div class="timeline-node">@NodeText(1)</div>
+            <div class="timeline-title">
+                检测本地音频
+                @if (State.Readiness.IsReady)
+                {
+                    <FluentBadge Appearance="Appearance.Accent">已就绪</FluentBadge>
+                }
+                else
+                {
+                    <FluentBadge Appearance="Appearance.Neutral">未就绪</FluentBadge>
+                }
+            </div>
+            <div class="timeline-body">
+                <div>
+                    voice @State.Readiness.VoiceCount.ToString("N0") · bgm @State.Readiness.BgmCount.ToString("N0") ·
+                    se @State.Readiness.SeCount.ToString("N0") · patch @State.Readiness.PatchCount.ToString("N0")
+                    （方案需要 @State.Readiness.RequiredVoiceCount 个角色语音，已齐 @(State.Readiness.RequiredVoiceCount - State.Readiness.MissingRequiredCount) 个）
+                </div>
+                <div class="row" style="margin-top:8px">
+                    <FluentButton Appearance="Appearance.Outline" OnClick="Recheck" Disabled="@_extracting" IconStart="@(new Icons.Regular.Size20.ArrowClockwise())">重新检测</FluentButton>
+                </div>
+            </div>
+        </div>
+
+        @if (!State.Readiness.IsReady || _gameDir != null)
+        {
+            <div class="timeline-step @NodeClass(2)">
+                <div class="timeline-node">@NodeText(2)</div>
+                <div class="timeline-title">选择游戏目录</div>
+                <div class="timeline-body">
+                    <p class="section-sub" style="margin-bottom:8px">
+                        选择包含 voice.xp3、bgm.xp3、data.xp3 与 SenrenBanka.exe 的游戏根目录，选择后自动开始解包。
+                    </p>
+                    <div class="row wrap" style="margin-bottom:8px">
+                        <FluentButton Appearance="Appearance.Neutral" OnClick="PickGameDirectory" Disabled="@(_picking || _extracting)" IconStart="@(new Icons.Regular.Size20.FolderOpen())">
+                            @(_picking ? "正在选择…" : "选择游戏目录…")
+                        </FluentButton>
+                    </div>
+                    <div class="row wrap">
+                        <FluentTextField Class="grow" Value="@_gameDirInput" ValueChanged="OnGameDirTextChanged"
+                                         Placeholder="或粘贴游戏目录路径（例如 E:\Game\千恋＊万花）" Disabled="@_extracting" />
+                        <FluentButton Appearance="Appearance.Neutral" OnClick="StartFromInput" Disabled="@(string.IsNullOrWhiteSpace(_gameDirInput) || _extracting)">
+                            校验并解包
+                        </FluentButton>
+                    </div>
+
+                    @if (!string.IsNullOrEmpty(_validationMessage))
+                    {
+                        <div style="margin-top:8px">
+                            <FluentMessageBar Intent="@_validationIntent" AllowDismiss="true">@_validationMessage</FluentMessageBar>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+
+        @if (_extracting || _extractDone || _extractError != null || _logs.Count > 0)
+        {
+            <div class="timeline-step @NodeClass(3)">
+                <div class="timeline-node">@NodeText(3)</div>
+                <div class="timeline-title">
+                    解包音频
+                    @if (_extracting)
+                    {
+                        <FluentBadge Appearance="Appearance.Accent">进行中</FluentBadge>
+                    }
+                    else if (_extractDone)
+                    {
+                        <FluentBadge Appearance="Appearance.Accent">已完成</FluentBadge>
+                    }
+                    else if (_extractError != null)
+                    {
+                        <FluentBadge Appearance="Appearance.Neutral">未完成</FluentBadge>
+                    }
+                </div>
+                <div class="timeline-body">
+                    <div class="row between small" style="margin-bottom:4px">
+                        <span>@_stageMessage</span>
+                        <span>@PercentLabel</span>
+                    </div>
+                    @if (_indeterminate)
+                    {
+                        <FluentProgress Max="100" Stroke="ProgressStroke.Normal" Style="width:100%" />
+                    }
+                    else
+                    {
+                        <FluentProgress Value="@((int)Math.Round(_progressValue))" Max="100" Stroke="ProgressStroke.Normal" Style="width:100%" />
+                    }
+                    @if (!string.IsNullOrEmpty(_currentFile))
+                    {
+                        <div class="mono muted" style="margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                            当前文件：@_currentFile
+                        </div>
+                    }
+                    else if (!string.IsNullOrEmpty(_archiveInfo))
+                    {
+                        <div class="small muted" style="margin-top:6px">@_archiveInfo</div>
+                    }
+
+                    @if (!string.IsNullOrEmpty(_extractError))
+                    {
+                        <div style="margin-top:8px">
+                            <FluentMessageBar Intent="MessageIntent.Error" AllowDismiss="true">@_extractError</FluentMessageBar>
+                        </div>
+                    }
+
+                    <details class="log-details" open="@_logOpen">
+                        <summary @onclick="ToggleLog">
+                            <span>日志（@_logs.Count 行）</span>
+                            <span>@(_logOpen ? "收起" : "展开")</span>
+                        </summary>
+                        @if (_logOpen)
+                        {
+                            <div class="log-list">
+                                @foreach (var line in _logs.TakeLast(200))
+                                {
+                                    <div class="log-line">@line</div>
+                                }
+                            </div>
+                        }
+                    </details>
+
+                    <div class="row wrap" style="margin-top:12px">
+                        @if (_extracting)
+                        {
+                            <FluentButton Appearance="Appearance.Outline" OnClick="CancelExtract" IconStart="@(new Icons.Regular.Size20.Dismiss())">取消解包</FluentButton>
+                        }
+                        @if (_extractError != null)
+                        {
+                            <FluentButton Appearance="Appearance.Neutral" OnClick="ResetExtract">重新选择目录</FluentButton>
+                        }
+                        @if (_extractDone && State.Readiness.IsReady)
+                        {
+                            <FluentButton Appearance="Appearance.Accent" OnClick="GoDashboard">进入管理界面</FluentButton>
+                        }
+                    </div>
+                </div>
+            </div>
+        }
+
+        <div class="timeline-step @NodeClass(4)">
+            <div class="timeline-node">@NodeText(4)</div>
+            <div class="timeline-title">就绪并进入管理界面</div>
+            <div class="timeline-body">
+                @(State.Readiness.IsReady ? "本地音频已通过校验。" : "完成音频提取并确认可用后自动进入管理界面。")
+            </div>
+        </div>
+        <div style="margin-top:24px;padding-top:16px;border-top:1px solid var(--neutral-stroke-divider-rest)">
+            <FluentCheckbox Value="@AppSettings.Current.SkipIntro" ValueChanged="OnSkipIntroChanged" Label="不再显示引导页，以后打开直接进入管理界面" />
+        </div>
+    </div>
+</div>
+
+@code {
+    private string? _gameDir;
+    private string _gameDirInput = "";
+    private bool _picking;
+    private string? _validationMessage;
+    private MessageIntent _validationIntent = MessageIntent.Info;
+
+    private bool _extracting;
+    private bool _extractDone;
+    private string? _extractError;
+    private string _stageMessage = "等待开始";
+    private string _currentFile = "";
+    private string _archiveInfo = "";
+    private double _progressValue;
+    private bool _indeterminate;
+    private bool _logOpen = true;
+    private bool _disposed;
+    private readonly List<string> _logs = new();
+    private CancellationTokenSource? _cts;
+
+    private string PercentLabel => _indeterminate ? "准备中…" : $"{Math.Round(Math.Clamp(_progressValue, 0, 100))}%";
+
+    protected override void OnInitialized()
+    {
+        State.Changed += OnStateChanged;
+        State.RefreshReadiness();
+    }
+
+    private void OnStateChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private void OnSkipIntroChanged(bool value) => AppSettings.SetSkipIntro(value);
+
+    private void OnGameDirTextChanged(string v)
+    {
+        _gameDirInput = v ?? "";
+        _validationMessage = null;
+    }
+
+    private void ToggleLog() => _logOpen = !_logOpen;
+
+    private string NodeClass(int node) => node switch
+    {
+        1 => (State.Readiness.IsReady || _extracting || _gameDir != null) ? "done" : "current",
+        2 => (_extracting || _extractDone || _extractError != null) ? "done" : "current",
+        3 => _extractDone ? "done" : (_extractError != null ? "error" : (_extracting ? "current" : "")),
+        4 => State.Readiness.IsReady ? "done" : (_extractDone ? "current" : ""),
+        _ => "",
+    };
+
+    private string NodeText(int node) => NodeClass(node) == "done" ? "✓" : node.ToString();
+
+    private void Recheck()
+    {
+        State.RefreshReadiness();
+        if (State.Readiness.IsReady) State.Notify("本地音频已就绪", NoticeLevelUI.Success);
+        else State.Notify("仍未检测到完整音频，请选择游戏目录", NoticeLevelUI.Info);
+        StateHasChanged();
+    }
+
+    private async Task PickGameDirectory()
+    {
+        _picking = true;
+        _validationMessage = null;
+        StateHasChanged();
+        try
+        {
+            var dir = await Picker.PickFolderAsync("选择《千恋＊万花》的游戏目录", GuessInitialDir());
+            if (string.IsNullOrWhiteSpace(dir)) return;
+            _gameDirInput = dir.Trim();
+            await ValidateAndStartAsync();
+        }
+        catch (Exception ex)
+        {
+            _validationIntent = MessageIntent.Error;
+            _validationMessage = "选择目录失败：" + ex.Message;
+        }
+        finally
+        {
+            _picking = false;
+            StateHasChanged();
+        }
+    }
+
+    private static string? GuessInitialDir()
+    {
+        foreach (var p in new[] { @"E:\Game\千恋＊万花", @"D:\Game\千恋＊万花", @"C:\Game\千恋＊万花" })
+            if (Directory.Exists(p)) return p;
+        return null;
+    }
+
+    private async Task StartFromInput() => await ValidateAndStartAsync();
+
+    private async Task ValidateAndStartAsync()
+    {
+        _gameDir = _gameDirInput.Trim();
+        var validation = Extractor.ValidateGameDirectory(_gameDir);
+        if (!validation.IsValid)
+        {
+            _validationIntent = MessageIntent.Error;
+            _validationMessage = string.Join("；", validation.Errors);
+            State.Notify("游戏目录校验失败", NoticeLevelUI.Error);
+            return;
+        }
+        _validationIntent = MessageIntent.Success;
+        _validationMessage = "目录有效：" + string.Join("、", validation.Archives);
+        if (validation.Warnings.Count > 0) _logs.Add("提示：" + string.Join("；", validation.Warnings));
+        await StartExtractAsync();
+    }
+
+    private async Task StartExtractAsync()
+    {
+        if (_extracting || string.IsNullOrWhiteSpace(_gameDir)) return;
+        _extracting = true;
+        _extractDone = false;
+        _extractError = null;
+        _logs.Clear();
+        _progressValue = 0;
+        _indeterminate = true;
+        _currentFile = "";
+        _archiveInfo = "";
+        _stageMessage = "正在启动解包助手…";
+        _logOpen = true;
+        _cts = new CancellationTokenSource();
+        StateHasChanged();
+
+        var progress = new Progress<ExtractProgress>(p =>
+        {
+            if (!string.IsNullOrEmpty(p.Message) && p.IsLog) _logs.Add(p.Message);
+            if (!string.IsNullOrWhiteSpace(p.CurrentFile)) _currentFile = p.CurrentFile!;
+            if (p.ArchiveIndex > 0 && p.ArchiveCount > 0)
+                _archiveInfo = $"档案 {p.ArchiveIndex}/{p.ArchiveCount}：{p.Archive}（{p.ArchiveDone}/{p.ArchiveTotal}）";
+
+            switch (p.Stage)
+            {
+                case "validating":
+                    _stageMessage = p.Message;
+                    break;
+                case "extracting":
+                    _indeterminate = false;
+                    if (p.Percent.HasValue)
+                    {
+                        var doneArchives = Math.Max(0, p.ArchiveIndex - 1);
+                        _progressValue = (doneArchives + p.Percent.Value) / Math.Max(1, p.ArchiveCount) * 100.0;
+                    }
+                    _stageMessage = p.Message;
+                    break;
+                case "completed":
+                    _indeterminate = false;
+                    _progressValue = 100;
+                    _stageMessage = p.Message;
+                    break;
+                case "failed":
+                case "cancelled":
+                    _stageMessage = p.Message;
+                    break;
+            }
+            _ = InvokeAsync(StateHasChanged);
+        });
+
+        try
+        {
+            var result = await Extractor.ExtractAsync(_gameDir, State.Paths.AudioRoot, progress, _cts.Token);
+            _extracting = false;
+            if (result.Cancelled)
+            {
+                _stageMessage = "已取消解包";
+                _logs.Add("解包已取消，已保留部分写入的文件。");
+                State.Notify("已取消解包", NoticeLevelUI.Warning);
+            }
+            else if (!result.Success)
+            {
+                _extractError = result.Error ?? "解包失败";
+                _stageMessage = "解包失败";
+                State.Notify("解包失败", NoticeLevelUI.Error);
+            }
+            else
+            {
+                _extractDone = true;
+                _progressValue = 100;
+                _indeterminate = false;
+                _stageMessage = $"共提取 {result.TotalFiles.ToString("N0")} 个文件（{result.TotalBytes / 1048576.0:F1} MB）";
+                State.RefreshReadiness();
+                if (State.Readiness.IsReady)
+                {
+                    State.Notify("音频已就绪，正在进入管理界面", NoticeLevelUI.Success);
+                    await Task.Delay(1200);
+                    if (!_disposed) State.Go("dashboard");
+                }
+                else
+                {
+                    _extractDone = false;
+                    _extractError = "解包已完成，但部分方案语音仍缺失：" + State.Readiness.Summary;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _extracting = false;
+            _extractError = "解包异常：" + ex.Message;
+            _stageMessage = "解包失败";
+            State.Notify("解包异常", NoticeLevelUI.Error);
+        }
+        finally
+        {
+            _cts?.Dispose();
+            _cts = null;
+            State.RefreshStatus();
+            StateHasChanged();
+        }
+    }
+
+    private void CancelExtract()
+    {
+        try { _cts?.Cancel(); } catch { }
+        _stageMessage = "正在取消…";
+        StateHasChanged();
+    }
+
+    private void ResetExtract()
+    {
+        _extractError = null;
+        _extractDone = false;
+        _extracting = false;
+        _validationMessage = null;
+        _progressValue = 0;
+        _currentFile = "";
+        _archiveInfo = "";
+        _logs.Clear();
+        _stageMessage = "等待开始";
+    }
+
+    private void GoDashboard()
+    {
+        State.RefreshReadiness();
+        State.RefreshStatus();
+        State.Go("dashboard");
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        State.Changed -= OnStateChanged;
+        try { _cts?.Cancel(); } catch { }
+    }
+}

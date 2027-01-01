@@ -1,0 +1,261 @@
+@implements IDisposable
+@inject AppState State
+@inject IAppSettingsService AppSettings
+@inject IToastService ToastService
+@inject IJSRuntime JSRuntime
+
+<div class="settings-scroll" id="settings-scroll-root">
+    <div class="settings-inner">
+        <div class="page-header" style="margin-bottom:20px">
+            <div class="page-title-group">
+                <h1 class="page-title">设置</h1>
+                <p class="page-desc">外观、项目信息与项目链接。</p>
+            </div>
+        </div>
+
+        @* ================= 1. 个性化 ================= *@
+        <div class="settings-group">
+            <h3 class="settings-group-title">个性化</h3>
+            <FluentCard MinimalStyle="true" Class="settings-card">
+                <div class="settings-row">
+                    <div class="settings-row-text">
+                        <div class="settings-row-title">主题模式</div>
+                        <div class="settings-row-desc">控制应用界面的浅色、深色或跟随 Windows 系统外观</div>
+                    </div>
+                    <FluentSelect Items="_themeModes" Value="@_themeModeStr"
+                                  ValueChanged="@(OnThemeModeChanged)"
+                                  OptionText="@(o => o.Text)" OptionValue="@(o => o.Value)"
+                                  Width="160px" Style="flex-shrink:0" />
+                </div>
+
+                <div class="settings-divider"></div>
+
+                <div class="settings-row">
+                    <div class="settings-row-text">
+                        <div class="settings-row-title">不再显示引导页</div>
+                        <div class="settings-row-desc">启动时跳过介绍与音频准备引导，直接进入管理界面（音频未就绪时自动打开音频准备页）</div>
+                    </div>
+                    <FluentSwitch Value="@_skipIntro" ValueChanged="OnSkipIntroChanged" AriaLabel="不再显示引导页" Style="flex-shrink:0" />
+                </div>
+
+                <div class="settings-divider"></div>
+
+                <div class="settings-row settings-row-color">
+                    <div class="settings-row-text">
+                        <div class="settings-row-title">强调色</div>
+                        <div class="settings-row-desc">用于主按钮、选中指示条和焦点环的品牌色</div>
+                    </div>
+                    <div class="accent-swatches" role="radiogroup" aria-label="强调色预设">
+                        @foreach (var c in AppSettingsService.PresetAccents)
+                        {
+                            var color = c;
+                            var selected = string.Equals(AppSettings.Current.AccentColor, color, StringComparison.OrdinalIgnoreCase);
+                            <button type="button" class="accent-swatch @(selected ? "selected" : "")"
+                                    style="background-color:@color" role="radio" aria-checked="@(selected ? "true" : "false")"
+                                    title="@color" aria-label="强调色 @color"
+                                    @onclick="() => AppSettings.SetAccentColor(color)">
+                                @if (selected)
+                                {
+                                    <FluentIcon Value="@(new Icons.Regular.Size20.Checkmark())" Width="14px" Color="Color.Custom" CustomColor="#FFFFFF" />
+                                }
+                            </button>
+                        }
+                    </div>
+                </div>
+
+                <div class="settings-divider"></div>
+
+                <div class="settings-row">
+                    <div class="settings-row-text">
+                        <div class="settings-row-title">恢复默认外观</div>
+                        <div class="settings-row-desc">将主题模式、强调色与引导页选项恢复为初始值（不影响音效方案、触发器与系统声音设置）</div>
+                    </div>
+                    <FluentButton Appearance="Appearance.Neutral" OnClick="() => _confirmResetVisible = true" >
+                        恢复默认设置
+                    </FluentButton>
+                </div>
+            </FluentCard>
+        </div>
+
+        @* ================= 2. 关于项目 ================= *@
+        <div class="settings-group">
+            <h3 class="settings-group-title">关于项目</h3>
+            <FluentCard MinimalStyle="true" Class="settings-card">
+                <div class="settings-about-body">
+                    <div class="settings-row-title">千恋＊万花 Windows 系统音效</div>
+                    <div class="settings-about-subtitle mono">@_assemblyName</div>
+                    <p class="settings-about-desc">将 Windows 系统事件音效替换为《千恋＊万花》角色语音的桌面工具。</p>
+
+                    <div class="settings-divider" style="margin:14px 0"></div>
+
+                    <div class="kv-list">
+                        <div class="kv-row"><span class="kv-key">应用版本</span><span class="kv-val">@_appVersion</span></div>
+                        <div class="kv-row"><span class="kv-key">.NET 目标框架</span><span class="kv-val">@_targetFramework</span></div>
+                        <div class="kv-row"><span class="kv-key">构建日期</span><span class="kv-val">@_buildDate</span></div>
+                        <div class="kv-row"><span class="kv-key">维护者</span><span class="kv-val">摇尘（YaoChenMioYow）</span></div>
+                        <div class="kv-row"><span class="kv-key">许可与版权</span><span class="kv-val">未声明开源许可证（仓库暂未附 LICENSE 文件）；《千恋＊万花》及其语音版权归 Yuzu-soft 所有</span></div>
+                    </div>
+
+                    <p class="settings-about-note">本工具不包含任何游戏素材，音频需要在本地从你拥有的正版游戏目录解包生成；仅供个人学习与使用，请支持正版。</p>
+                    <p class="settings-about-note">解包底层使用 GARbro 的 GameRes 程序集（MIT 许可证）。</p>
+                </div>
+            </FluentCard>
+        </div>
+
+        @* ================= 3. 项目链接 ================= *@
+        <div class="settings-group">
+            <h3 class="settings-group-title">项目链接</h3>
+            <FluentCard MinimalStyle="true" Class="settings-card">
+                @foreach (var link in _links)
+                {
+                    <div class="settings-row link-row" @onclick="() => OpenExternal(link.Url)" role="link" tabindex="0"
+                         @onkeydown="(e) => OnLinkKeyDown(e, link.Url)">
+                        <div class="link-left">
+                            <FluentIcon Value="@link.Icon" Width="20px" Style="color:var(--neutral-foreground-rest);flex-shrink:0" />
+                            <div class="settings-row-text">
+                                <div class="settings-row-title">@link.Title</div>
+                                @if (!string.IsNullOrEmpty(link.Desc))
+                                {
+                                    <div class="settings-row-desc">@link.Desc</div>
+                                }
+                            </div>
+                        </div>
+                        <FluentIcon Value="@(new Icons.Regular.Size20.ArrowUpRight())" Width="16px" Style="color:var(--neutral-foreground-rest);opacity:0.65;flex-shrink:0" />
+                    </div>
+                    <div class="settings-divider"></div>
+                }
+            </FluentCard>
+        </div>
+    </div>
+</div>
+
+<ConfirmDialog Visible="_confirmResetVisible" Title="恢复默认外观设置"
+               Message="@ResetDialogMessage"
+               ConfirmText="恢复默认" OnResult="OnConfirmResetResult" />
+
+@code {
+    private string ResetDialogMessage =>
+        "将重置以下个性化设置：\n" +
+        "• 主题模式：恢复为“跟随系统”\n" +
+        "• 强调色：恢复为品牌蓝 " + AppSettingsService.DefaultAccent + "\n\n" +
+        "此操作不会影响音效方案、随机池、自定义触发器、守护程序或已应用的系统声音。";
+    private sealed record ThemeOption(string Value, string Text);
+    private readonly List<ThemeOption> _themeModes = new()
+    {
+        new("System", "跟随系统"),
+        new("Light", "浅色"),
+        new("Dark", "深色"),
+    };
+    private string _themeModeStr = "System";
+    private bool _skipIntro;
+
+    private string _assemblyName = "YuzuSoftSoundsForWindows";
+    private string _appVersion = "未知";
+    private string _targetFramework = "未知";
+    private string _buildDate = "未知";
+
+    private bool _confirmResetVisible;
+
+    private sealed record ExternalLink(string Title, string? Desc, string Url, Icon Icon);
+
+    private readonly List<ExternalLink> _links = new()
+    {
+        new("GitHub 仓库", "如果这个项目对你有帮助，欢迎在 GitHub 上点一个 Star", "https://github.com/YaoChenMioYow/YuzuSoftSoundsForWindows", new Icons.Regular.Size20.Code()),
+        new("问题反馈 / Issues", "报告 bug、音效不触发问题或提出新功能建议", "https://github.com/YaoChenMioYow/YuzuSoftSoundsForWindows/issues", new Icons.Regular.Size20.Bug()),
+        new("使用文档（README）", "查看构建说明、首次解包流程与常见问题", "https://github.com/YaoChenMioYow/YuzuSoftSoundsForWindows#readme", new Icons.Regular.Size20.BookOpen()),
+    };
+
+    protected override void OnInitialized()
+    {
+        _themeModeStr = AppSettings.Current.ThemeMode;
+        _skipIntro = AppSettings.Current.SkipIntro;
+        LoadBuildInfo();
+    }
+
+    private static string FormatFramework(string? tfm)
+    {
+        if (string.IsNullOrWhiteSpace(tfm)) return ".NET 10";
+        var m = System.Text.RegularExpressions.Regex.Match(tfm, @"Version=v?([0-9]+(\.[0-9]+)?)");
+        return m.Success ? ".NET " + m.Groups[1].Value : tfm;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try { await JSRuntime.InvokeVoidAsync("yuzu.scrollToTop", "#settings-scroll-root"); } catch { }
+        }
+    }
+
+    private void LoadBuildInfo()
+    {
+        try
+        {
+            var asm = System.Reflection.Assembly.GetExecutingAssembly();
+            _assemblyName = asm.GetName().Name ?? "YuzuSoftSoundsForWindows";
+
+            var infoVer = System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(asm) as System.Reflection.AssemblyInformationalVersionAttribute;
+            var ver = infoVer?.InformationalVersion;
+            if (string.IsNullOrWhiteSpace(ver)) ver = asm.GetName().Version?.ToString();
+            if (!string.IsNullOrEmpty(ver) && ver.Contains('+')) ver = ver.Split('+')[0];
+            _appVersion = ver ?? "未知";
+
+            var tfm = System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Runtime.Versioning.TargetFrameworkAttribute>(asm) as System.Runtime.Versioning.TargetFrameworkAttribute;
+            _targetFramework = FormatFramework(tfm?.FrameworkName);
+
+            var loc = asm.Location;
+            if (!string.IsNullOrEmpty(loc) && File.Exists(loc))
+                _buildDate = File.GetLastWriteTime(loc).ToString("yyyy-MM-dd HH:mm");
+        }
+        catch
+        {
+            // 保留默认值
+        }
+    }
+
+    private void OnSkipIntroChanged(bool value)
+    {
+        _skipIntro = value;
+        AppSettings.SetSkipIntro(value);
+    }
+
+    private void OnThemeModeChanged(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return;
+        _themeModeStr = value;
+        if (Enum.TryParse<DesignThemeModes>(value, out var mode))
+        {
+            AppSettings.SetThemeMode(mode.ToString());
+            ToastService.ShowInfo($"主题已切换为：{value switch { "Light" => "浅色", "Dark" => "深色", _ => "跟随系统" }}", 2500);
+        }
+    }
+
+    private void OpenExternal(string url)
+    {
+        try
+        {
+            AppSettings.OpenExternalLink(url);
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError("无法打开链接：" + ex.Message, 5000);
+        }
+    }
+
+    private void OnLinkKeyDown(KeyboardEventArgs e, string url)
+    {
+        if (e.Key is "Enter" or " ") OpenExternal(url);
+    }
+
+    private void OnConfirmResetResult(bool ok)
+    {
+        _confirmResetVisible = false;
+        if (!ok) return;
+        AppSettings.ResetToDefaults();
+        _themeModeStr = AppSettings.Current.ThemeMode;
+        _skipIntro = AppSettings.Current.SkipIntro;
+        ToastService.ShowSuccess("已恢复默认外观设置", 3000);
+    }
+
+    public void Dispose() { }
+}

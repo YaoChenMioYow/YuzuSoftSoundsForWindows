@@ -1,0 +1,142 @@
+@namespace YuzuSoftSoundsForWindows
+@implements IDisposable
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Routing
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.FluentUI.AspNetCore.Components
+@using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
+@using YuzuSoftSoundsForWindows
+@using YuzuSoftSoundsForWindows.Core
+@using YuzuSoftSoundsForWindows.Core.Services
+@using YuzuSoftSoundsForWindows.Shared
+@using YuzuSoftSoundsForWindows.Components.Pages
+@inject AppState State
+@inject IToastService ToastService
+
+<FluentDesignTheme Mode="@State.ThemeMode" CustomColor="@State.AccentColor" />
+<FluentToastProvider Position="ToastPosition.BottomEnd" Timeout="5000" MaxToastCount="3" />
+<FluentDialogProvider />
+
+<div class="app-shell">
+    @if (State.Page == "dashboard")
+    {
+        <div class="workspace">
+            <aside class="sidenav">
+                @* 不传 OnClick，让 FluentNavLink 渲染官方 <NavLink> 整行 <a>，原生支持整行点击与 .active 选中态 *@
+                <FluentNavMenu Width="216" Collapsible="false" Class="yuzu-navmenu">
+                    <div class="nav-hit" role="button" tabindex="0" @onclick='() => State.GoTab("overview")' @onkeydown='(e) => OnNavKeyDown(e, "overview")'>
+                        <FluentNavLink Class='@((State.Tab == "overview") ? "nav-active" : "")' Icon="@(new Icons.Regular.Size20.Home())" Style="pointer-events:none;width:100%">概览</FluentNavLink>
+                    </div>
+                    <div class="nav-hit" role="button" tabindex="0" @onclick='() => State.GoTab("characters")' @onkeydown='(e) => OnNavKeyDown(e, "characters")'>
+                        <FluentNavLink Class='@((State.Tab == "characters") ? "nav-active" : "")' Icon="@(new Icons.Regular.Size20.Person())" Style="pointer-events:none;width:100%">角色</FluentNavLink>
+                    </div>
+                    <div class="nav-hit" role="button" tabindex="0" @onclick='() => State.GoTab("random")' @onkeydown='(e) => OnNavKeyDown(e, "random")'>
+                        <FluentNavLink Class='@((State.Tab == "random") ? "nav-active" : "")' Icon="@(new Icons.Regular.Size20.ArrowShuffle())" Style="pointer-events:none;width:100%">随机池</FluentNavLink>
+                    </div>
+                    <div class="nav-hit" role="button" tabindex="0" @onclick='() => State.GoTab("triggers")' @onkeydown='(e) => OnNavKeyDown(e, "triggers")'>
+                        <FluentNavLink Class='@((State.Tab == "triggers") ? "nav-active" : "")' Icon="@(new Icons.Regular.Size20.Flash())" Style="pointer-events:none;width:100%">触发器</FluentNavLink>
+                    </div>
+                    <div class="nav-hit" role="button" tabindex="0" @onclick='() => State.GoTab("daemon")' @onkeydown='(e) => OnNavKeyDown(e, "daemon")'>
+                        <FluentNavLink Class='@((State.Tab == "daemon") ? "nav-active" : "")' Icon="@(new Icons.Regular.Size20.Shield())" Style="pointer-events:none;width:100%">守护程序</FluentNavLink>
+                    </div>
+                    <div class="nav-hit" role="button" tabindex="0" @onclick='() => State.GoTab("report")' @onkeydown='(e) => OnNavKeyDown(e, "report")'>
+                        <FluentNavLink Class='@((State.Tab == "report") ? "nav-active" : "")' Icon="@(new Icons.Regular.Size20.DocumentText())" Style="pointer-events:none;width:100%">替换表单</FluentNavLink>
+                    </div>
+                    <div class="nav-hit" role="button" tabindex="0" @onclick='() => State.GoTab("restore")' @onkeydown='(e) => OnNavKeyDown(e, "restore")'>
+                        <FluentNavLink Class='@((State.Tab == "restore") ? "nav-active" : "")' Icon="@(new Icons.Regular.Size20.ArrowReset())" Style="pointer-events:none;width:100%">恢复</FluentNavLink>
+                    </div>
+                    <div class="nav-hit" role="button" tabindex="0" @onclick='() => State.GoTab("settings")' @onkeydown='(e) => OnNavKeyDown(e, "settings")'>
+                        <FluentNavLink Class='@((State.Tab == "settings") ? "nav-active" : "")' Icon="@(new Icons.Regular.Size20.Settings())" Style="pointer-events:none;width:100%">设置</FluentNavLink>
+                    </div>
+                </FluentNavMenu>
+            </aside>
+            <main class="workspace-main">
+                <ErrorBoundary>
+                    <ChildContent>
+                        @if (State.Tab == "settings")
+                        {
+                            <YuzuSoftSoundsForWindows.Components.Pages.Settings />
+                        }
+                        else
+                        {
+                            <Dashboard @key="State.Tab" InitialTab="@State.Tab" />
+                        }
+                    </ChildContent>
+                    <ErrorContent Context="ex">
+                        <div style="padding:24px">
+                            <FluentMessageBar Intent="MessageIntent.Error" AllowDismiss="false" Title="页面渲染出错">@ex.Message</FluentMessageBar>
+                        </div>
+                    </ErrorContent>
+                </ErrorBoundary>
+            </main>
+        </div>
+    }
+    else
+    {
+        <div class="prework-shell">
+            <div class="prework-bar">
+                <span class="prework-step @(State.Page == "home" ? "current" : "link")" @onclick='() => State.Go("home")'>项目介绍</span>
+                <span class="prework-sep">/</span>
+                <span class="prework-step @(State.Page == "setup" ? "current" : "link")" @onclick='() => State.Go("setup")'>音频准备</span>
+                @if (State.Readiness.IsReady)
+                {
+                    <span class="prework-sep">/</span>
+                    <FluentButton Appearance="Appearance.Stealth" OnClick='() => State.Go("dashboard")'>进入管理界面</FluentButton>
+                }
+            </div>
+            <div class="prework-body">
+                @if (State.Page == "home")
+                {
+                    <Home />
+                }
+                else
+                {
+                    <Setup />
+                }
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    private static readonly HashSet<string> KnownTabs = new(StringComparer.Ordinal)
+    {
+        "overview", "characters", "random", "triggers", "daemon", "report", "restore", "settings"
+    };
+
+
+    protected override void OnInitialized()
+    {
+        State.Changed += OnStateChanged;
+        State.NoticeRequested += OnNotice;
+        State.ApplyInitialPage();
+    }
+
+    private void OnNavKeyDown(KeyboardEventArgs e, string tab)
+    {
+        if (e.Key is "Enter" or " " or "Spacebar") State.GoTab(tab);
+    }
+
+    private void OnStateChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private void OnNotice(UiNotice n)
+    {
+        _ = InvokeAsync(() =>
+        {
+            var timeout = 5000;
+            switch (n.Level)
+            {
+                case NoticeLevelUI.Success: ToastService.ShowSuccess(n.Title, timeout); break;
+                case NoticeLevelUI.Warning: ToastService.ShowWarning(n.Title, timeout); break;
+                case NoticeLevelUI.Error: ToastService.ShowError(n.Title, timeout); break;
+                default: ToastService.ShowInfo(n.Title, timeout); break;
+            }
+        });
+    }
+
+    public void Dispose()
+    {
+        State.Changed -= OnStateChanged;
+        State.NoticeRequested -= OnNotice;
+    }
+}

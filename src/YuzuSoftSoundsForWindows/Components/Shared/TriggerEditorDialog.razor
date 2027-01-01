@@ -1,0 +1,263 @@
+@namespace YuzuSoftSoundsForWindows.Components.Shared
+
+@if (Visible)
+{
+    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="自定义触发器" @onclick="Cancel">
+        <div class="modal-panel" style="width:min(560px,100%)" @onclick:stopPropagation="true">
+            <div class="row between" style="margin-bottom:16px">
+                <div class="modal-title" style="margin:0">@(Existing == null ? "添加触发器" : "编辑触发器")</div>
+                <FluentButton Appearance="Appearance.Stealth" IconStart="@(new Icons.Regular.Size20.Dismiss())" IconOnly="true" Tooltip="关闭" OnClick="Cancel" />
+            </div>
+
+            <div class="field-block">
+                <div class="field-label">程序（进程名）</div>
+                <div class="row">
+                    <FluentTextField Class="grow" Value="@_exe" ValueChanged="@(v => _exe = v ?? "")" Placeholder="例如 Code.exe" />
+                    <FluentButton Appearance="Appearance.Neutral" OnClick="GrabForeground" Disabled="@_grabbing" Tooltip="3 秒后抓取当前前台窗口的进程，请切到目标程序">
+                        @(_grabbing ? $"{_grabLeft}s…" : "抓取前台")
+                    </FluentButton>
+                </div>
+                @if (!string.IsNullOrEmpty(_grabLabel))
+                {
+                    <div class="field-hint">@_grabLabel</div>
+                }
+            </div>
+
+            <div class="field-block">
+                <div class="field-label">语音来源</div>
+                <FluentSelect TValue="string" Items="_sourceOptions" OptionText="@(o => o.OptionText)" OptionValue="@(o => o.OptionValue)"
+                              @bind-Value="_source" Style="width:100%" />
+            </div>
+
+            @if (_source == "tag")
+            {
+                <div class="field-block">
+                    <div class="field-label">角色语音标签（角色跟随当前设置）</div>
+                    <FluentSelect TValue="string" Items="Tags" OptionText="@(t => CharacterCatalog.TagOption(t))" OptionValue="@(t => t)"
+                                  @bind-Value="_tag" Style="width:100%" />
+                </div>
+            }
+            else
+            {
+                <div class="field-block">
+                    <div class="field-label">自定义语音文件</div>
+                    <div class="row">
+                        <FluentTextField Class="grow" Value="@(_fileName ?? "")" ReadOnly="true" Placeholder="尚未选择语音文件" />
+                        <FluentButton Appearance="Appearance.Neutral" OnClick="BrowseFile" Disabled="@_busy">选择文件</FluentButton>
+                    </div>
+                    <div class="field-hint">支持 ogg / mp3 / wav / flac / m4a / mp4 / mov / mkv 等，取音轨转成 WAV，文件复制到 custom_sounds/。</div>
+                    @if (!string.IsNullOrEmpty(_fileHint))
+                    {
+                        <div class="field-hint mono">@_fileHint</div>
+                    }
+                </div>
+            }
+
+            <div class="field-block">
+                <div class="field-label">备注（可选）</div>
+                <FluentTextField Style="width:100%" Value="@_note" ValueChanged="@(v => _note = v ?? "")" Placeholder="例如 VS Code" />
+            </div>
+
+            <div class="field-block">
+                <FluentSwitch @bind-Value="_enabled" Label="启用这条触发器" />
+            </div>
+
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <FluentMessageBar Intent="MessageIntent.Error" AllowDismiss="false" Style="margin-bottom:12px">@_error</FluentMessageBar>
+            }
+
+            <div class="row" style="justify-content:flex-end;gap:8px;margin-top:20px">
+                <FluentButton Appearance="Appearance.Stealth" IconStart="@(new Icons.Regular.Size20.Play())" OnClick="Preview" Disabled="@_busy" Tooltip="试听">试听</FluentButton>
+                <FluentButton Appearance="Appearance.Neutral" OnClick="Cancel" Disabled="@_busy">取消</FluentButton>
+                <FluentButton Appearance="Appearance.Accent" OnClick="Save" Disabled="@_busy" Loading="@_busy">确定</FluentButton>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Inject] public ISoundSchemeService Schemes { get; set; } = default!;
+    [Inject] public IAudioPrepService Audio { get; set; } = default!;
+    [Inject] public IAudioPlayerService Player { get; set; } = default!;
+    [Inject] public IFolderPickerService Picker { get; set; } = default!;
+    [Inject] public IWindowLookupService WindowLookup { get; set; } = default!;
+    [Inject] public AppState State { get; set; } = default!;
+
+    [Parameter] public bool Visible { get; set; }
+    [Parameter] public CustomTrigger? Existing { get; set; }
+    [Parameter] public IReadOnlyList<string> Tags { get; set; } = Array.Empty<string>();
+    [Parameter] public IReadOnlyList<CustomTrigger> AllExisting { get; set; } = Array.Empty<CustomTrigger>();
+    [Parameter] public EventCallback<CustomTrigger?> OnSaved { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private sealed record SourceOption(string OptionValue, string OptionText);
+    private readonly List<SourceOption> _sourceOptions = new()
+    {
+        new("tag", "程序内已启用的角色语音"),
+        new("file", "自定义语音文件"),
+    };
+
+    private string _exe = "";
+    private string _source = "tag";
+    private string _tag = "";
+    private string? _fileName;
+    private string _note = "";
+    private bool _enabled = true;
+    private string? _error;
+    private string? _grabLabel;
+    private string? _fileHint;
+    private bool _grabbing;
+    private int _grabLeft;
+    private bool _busy;
+    private bool _wasVisible;
+    private readonly List<string> _copied = new();
+
+    protected override void OnParametersSet()
+    {
+        if (!Visible) { _wasVisible = false; return; }
+        if (_wasVisible) return;
+        _wasVisible = true;
+
+        if (Existing != null)
+        {
+            _exe = Existing.Exe;
+            _source = Existing.IsFile ? "file" : "tag";
+            _tag = Existing.Tag ?? Tags.FirstOrDefault() ?? "text";
+            _fileName = Existing.File;
+            _note = Existing.Note ?? "";
+            _enabled = Existing.Enabled;
+        }
+        else
+        {
+            _exe = "";
+            _source = "tag";
+            _tag = Tags.FirstOrDefault() ?? "text";
+            _fileName = null;
+            _note = "";
+            _enabled = true;
+        }
+        _error = null;
+        _grabLabel = null;
+        _fileHint = null;
+        _copied.Clear();
+    }
+
+    private async Task GrabForeground()
+    {
+        _grabbing = true;
+        _grabLabel = "";
+        for (int i = 3; i >= 1; i--)
+        {
+            _grabLeft = i;
+            StateHasChanged();
+            await Task.Delay(1000);
+        }
+        try
+        {
+            var name = WindowLookup.GetForegroundProcessName();
+            _exe = string.IsNullOrEmpty(name) ? _exe : name;
+            _grabLabel = string.IsNullOrEmpty(name) ? "抓取失败，请手动输入" : "已抓取：" + name;
+        }
+        catch
+        {
+            _grabLabel = "抓取失败，请手动输入";
+        }
+        _grabbing = false;
+    }
+
+    private async Task BrowseFile()
+    {
+        _busy = true;
+        try
+        {
+            var filter = "音频 / 视频文件|*.ogg;*.opus;*.mp3;*.wav;*.flac;*.m4a;*.aac;*.mp4;*.mov;*.mkv;*.wma;*.aiff;*.aif;*.ape|所有文件|*.*";
+            var path = await Picker.PickFileAsync("选择语音文件", filter);
+            if (string.IsNullOrWhiteSpace(path)) return;
+            var (fname, copied) = Audio.ImportCustomFile(path, State.Paths.CustomSoundsDir);
+            if (copied) _copied.Add(fname);
+            _fileName = fname;
+            var full = Path.Combine(State.Paths.CustomSoundsDir, fname);
+            var dur = AudioTools.SourceDuration(full);
+            var sizeKb = File.Exists(full) ? new FileInfo(full).Length / 1024 : 0;
+            _fileHint = $"{fname}（{sizeKb} KB" + (dur > 0 ? $"，{dur:F1} 秒" : "") + "）";
+            _error = null;
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Preview()
+    {
+        _error = null;
+        try
+        {
+            if (_source == "file")
+            {
+                if (string.IsNullOrEmpty(_fileName)) { _error = "请先选择语音文件。"; return; }
+                Audio.EnsureCustomWav(_fileName, State.Paths.CustomSoundsDir);
+                Player.Play(Path.Combine(State.Paths.WavDir, Audio.CustomFileWavName(_fileName)));
+                return;
+            }
+            var st = Schemes.LoadState();
+            var ch = st.Mode == "random"
+                ? Schemes.PoolChoices(st.RandomPool)[Random.Shared.Next(Schemes.PoolChoices(st.RandomPool).Count)]
+                : st.Character ?? "roka";
+            var wav = Path.Combine(State.Paths.WavDir, AudioPaths.VoiceVariantWavName(ch, _tag));
+            if (!Player.Play(wav)) _error = $"还没有生成 {Path.GetFileName(wav)}，请先应用一次。";
+        }
+        catch (Exception ex)
+        {
+            _error = "试听失败：" + ex.Message;
+        }
+    }
+
+    private async Task Save()
+    {
+        _error = null;
+        var exe = Schemes.NormalizeExe(_exe);
+        if (string.IsNullOrEmpty(exe)) { _error = "请填写程序名（例如 Code.exe）。"; return; }
+        var trigger = new CustomTrigger { Exe = exe, Enabled = _enabled, Note = string.IsNullOrWhiteSpace(_note) ? null : _note.Trim(), Id = "custom:" + exe };
+        if (_source == "file")
+        {
+            if (string.IsNullOrEmpty(_fileName) || !File.Exists(Path.Combine(State.Paths.CustomSoundsDir, _fileName)))
+            {
+                _error = "请选择一个语音文件。";
+                return;
+            }
+            trigger.File = _fileName;
+        }
+        else
+        {
+            if (!Tags.Contains(_tag)) { _error = $"语音标签必须是已启用的：{string.Join(", ", Tags)}"; return; }
+            trigger.Tag = _tag;
+        }
+        var clash = AllExisting.FirstOrDefault(t => t.Exe == exe && !(Existing != null && Existing.Exe == exe));
+        if (clash != null) { _error = $"{exe} 已经有一条触发器，请先编辑或删除它。"; return; }
+
+        foreach (var f in _copied.Where(f => f != trigger.File))
+        {
+            try { File.Delete(Path.Combine(State.Paths.CustomSoundsDir, f)); } catch { }
+            Audio.CleanupCustomWav(f);
+        }
+        _copied.Clear();
+        await OnSaved.InvokeAsync(trigger);
+    }
+
+    private async Task Cancel()
+    {
+        foreach (var f in _copied)
+        {
+            try { File.Delete(Path.Combine(State.Paths.CustomSoundsDir, f)); } catch { }
+            Audio.CleanupCustomWav(f);
+        }
+        _copied.Clear();
+        await OnCancel.InvokeAsync();
+    }
+}

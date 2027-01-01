@@ -1,0 +1,32 @@
+@namespace YuzuSoftSoundsForWindows.Components.Shared
+
+@if (Visible)
+{
+    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="@Title" @onclick="Cancel">
+        <div class="modal-panel" @onclick:stopPropagation="true">
+            <div class="row between" style="margin-bottom:12px">
+                <div class="modal-title" style="margin:0">@Title</div>
+                <FluentButton Appearance="Appearance.Stealth" IconStart="@(new Icons.Regular.Size20.Dismiss())" IconOnly="true" Tooltip="关闭" OnClick="Cancel" />
+            </div>
+            <div style="font-size:13.5px;line-height:1.65;white-space:pre-wrap">@Message</div>
+            <div class="row" style="justify-content:flex-end;margin-top:20px">
+                <FluentButton Appearance="Appearance.Neutral" OnClick="Cancel" Disabled="@Busy">取消</FluentButton>
+                <FluentButton Appearance="Appearance.Accent" OnClick="Confirm" Disabled="@Busy" Loading="@Busy">
+                    @(Busy ? "处理中…" : ConfirmText)
+                </FluentButton>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool Visible { get; set; }
+    [Parameter] public string Title { get; set; } = "确认";
+    [Parameter] public string Message { get; set; } = "";
+    [Parameter] public string ConfirmText { get; set; } = "确定";
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback<bool> OnResult { get; set; }
+
+    private async Task Confirm() => await OnResult.InvokeAsync(true);
+    private async Task Cancel() => await OnResult.InvokeAsync(false);
+}

@@ -1,0 +1,610 @@
+{
+  "scheme_name_template": "千恋＊万花 · {char_name} Windows 系统音效方案",
+  "description": "把 Windows 的系统事件音效替换为《千恋＊万花》角色系统语音与游戏系统/环境音效。角色语音用 {char} 占位，由 sound_manager.pyw 渲染。",
+  "registry_root": "HKCU\\AppEvents\\Schemes\\Apps",
+  "audio_root_note": "source 路径相对于工作目录下的 extracted_audio/",
+  "convert": {
+    "sample_rate": 48000,
+    "channels": 2,
+    "gain_db": -6.0,
+    "codec": "pcm_s16le"
+  },
+  "events": [
+    {
+      "key": ".Default/.Default",
+      "title_zh": "默认提示音 (Default Beep)",
+      "source": "se/【システム】カーソル１.ogg",
+      "why": "通用提示音 → 游戏系统光标移动音【システム】カーソル１"
+    },
+    {
+      "key": ".Default/AppGPFault",
+      "title_zh": "程序错误 (Program Error)",
+      "source": "se/♪ショッキング１.ogg",
+      "why": "程序崩溃/错误 → 游戏冲击提示音♪ショッキング１"
+    },
+    {
+      "key": ".Default/CCSelect",
+      "title_zh": "选择 (Select)",
+      "source": "se/【システム】カーソル２.ogg",
+      "why": "选择操作 → 游戏系统光标音【システム】カーソル２"
+    },
+    {
+      "key": ".Default/ChangeTheme",
+      "title_zh": "更改主题",
+      "source": "se/【システム】切替２.ogg",
+      "why": "主题切换 → 游戏切换音【システム】切替２"
+    },
+    {
+      "key": ".Default/Close",
+      "title_zh": "关闭程序",
+      "source": "se/【システム】キャンセル.ogg",
+      "why": "关闭程序 → 游戏取消音【システム】キャンセル（sysse.ini: *.close = @cancel）。⚠️ 注册表事件已改为静音：PlaySound 通道无法按程序合并去重（WorkBuddy 每 5 秒误触发一次），真实退出音改由守护程序 program-exit 触发器检测进程退出并合并播放。",
+      "silent": true
+    },
+    {
+      "key": ".Default/CriticalBatteryAlarm",
+      "title_zh": "严重电池警报",
+      "source": "se/♪アラーム.ogg",
+      "why": "严重电量警报 → 游戏闹钟音♪アラーム"
+    },
+    {
+      "key": ".Default/DeviceConnect",
+      "title_zh": "设备连接",
+      "source": "se/♪スマホ操作音.ogg",
+      "why": "设备接入 → 游戏手机操作音♪スマホ操作音"
+    },
+    {
+      "key": ".Default/DeviceDisconnect",
+      "title_zh": "设备断开",
+      "source": "se/スイッチ２.ogg",
+      "why": "设备断开 → 游戏开关音スイッチ２"
+    },
+    {
+      "key": ".Default/DeviceFail",
+      "title_zh": "设备连接失败",
+      "source": "se/♪ショッキング１.ogg",
+      "why": "设备失败 → 游戏冲击提示音♪ショッキング１"
+    },
+    {
+      "key": ".Default/FaxBeep",
+      "title_zh": "新传真通知",
+      "source": "se/♪携帯メール１.ogg",
+      "why": "传真通知 → 游戏手机邮件音♪携帯メール１"
+    },
+    {
+      "key": ".Default/LowBatteryAlarm",
+      "title_zh": "低电量警报",
+      "source": "se/♪アラーム５.ogg",
+      "why": "低电量警报 → 游戏闹钟音♪アラーム５"
+    },
+    {
+      "key": ".Default/MailBeep",
+      "title_zh": "邮件通知",
+      "source": "se/♪携帯メール.ogg",
+      "why": "邮件通知 → 游戏手机邮件音♪携帯メール"
+    },
+    {
+      "key": ".Default/Maximize",
+      "title_zh": "最大化",
+      "source": "se/【システム】切替１.ogg",
+      "why": "窗口最大化 → 游戏切换音【システム】切替１ ⚠️ 注册表 .Default\\Maximize 只在程序走 WM_SYSCOMMAND 路径时才发声（Chrome 系会响，微信等自绘标题栏直接 ShowWindow 的不响），已静音；改由守护程序按系统 WinEvent 统一播放（见 triggers → maximize）。",
+      "silent": true
+    },
+    {
+      "key": ".Default/MenuCommand",
+      "title_zh": "菜单命令",
+      "source": "se/【システム】決定２.ogg",
+      "why": "菜单命令 → 游戏确认音【システム】決定２ ⚠️ 已静音：实测被后台程序频繁误触发（每次 0.68s 提示音），注册表通道无法区分真实操作与后台触发；真实程序退出的反馈由守护程序 program-exit 合并触发器提供。",
+      "silent": true
+    },
+    {
+      "key": ".Default/MenuPopup",
+      "title_zh": "弹出菜单",
+      "source": "se/【システム】カーソル２.ogg",
+      "why": "弹出菜单 → 游戏光标音【システム】カーソル２"
+    },
+    {
+      "key": ".Default/MessageNudge",
+      "title_zh": "消息提醒",
+      "source": "se/♪スマホ操作音.ogg",
+      "why": "消息提醒 → 游戏手机操作音♪スマホ操作音"
+    },
+    {
+      "key": ".Default/Minimize",
+      "title_zh": "最小化",
+      "source": "se/【システム】切替２.ogg",
+      "why": "窗口最小化 → 游戏切换音【システム】切替２ ⚠️ 注册表 .Default\\Minimize 只在程序走 WM_SYSCOMMAND 路径时才发声（Chrome 系会响，微信等自绘标题栏直接 ShowWindow 的不响），已静音；改由守护程序按系统 WinEvent 统一播放（见 triggers → minimize）。",
+      "silent": true
+    },
+    {
+      "key": ".Default/Notification.Default",
+      "title_zh": "通知（默认）",
+      "source": "se/♪アラーム.ogg",
+      "why": "默认通知 → 游戏闹钟音♪アラーム"
+    },
+    {
+      "key": ".Default/Notification.IM",
+      "title_zh": "即时消息通知",
+      "source": "se/♪携帯電話着信バイブ.ogg",
+      "why": "即时消息 → 游戏手机震动音♪携帯電話着信バイブ"
+    },
+    {
+      "key": ".Default/Notification.Mail",
+      "title_zh": "新邮件通知",
+      "source": "se/♪携帯メール.ogg",
+      "why": "新邮件 → 游戏手机邮件音♪携帯メール"
+    },
+    {
+      "key": ".Default/Notification.Proximity",
+      "title_zh": "近场通信完成 (NFP)",
+      "source": "se/スイッチ２.ogg",
+      "why": "NFP 完成 → 游戏开关音スイッチ２"
+    },
+    {
+      "key": ".Default/Notification.Reminder",
+      "title_zh": "日历提醒",
+      "source": "se/♪アラーム５.ogg",
+      "why": "日历提醒 → 游戏闹钟音♪アラーム５"
+    },
+    {
+      "key": ".Default/Notification.SMS",
+      "title_zh": "新短信通知",
+      "source": "se/♪携帯メール１.ogg",
+      "why": "新短信 → 游戏手机邮件音♪携帯メール１"
+    },
+    {
+      "key": ".Default/Notification.Looping.Alarm",
+      "title_zh": "闹钟 1 (Alarm 1)",
+      "source": "se/♪アラーム.ogg",
+      "why": "循环闹钟 1 → 游戏闹钟音 ♪アラーム.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Alarm2",
+      "title_zh": "闹钟 2 (Alarm 2)",
+      "source": "se/♪アラーム２.ogg",
+      "why": "循环闹钟 2 → 游戏闹钟音 ♪アラーム２.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Alarm3",
+      "title_zh": "闹钟 3 (Alarm 3)",
+      "source": "se/♪アラーム５.ogg",
+      "why": "循环闹钟 3 → 游戏闹钟音 ♪アラーム５.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Alarm4",
+      "title_zh": "闹钟 4 (Alarm 4)",
+      "source": "se/♪アラーム.ogg",
+      "why": "循环闹钟 4 → 游戏闹钟音 ♪アラーム.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Alarm5",
+      "title_zh": "闹钟 5 (Alarm 5)",
+      "source": "se/♪アラーム２.ogg",
+      "why": "循环闹钟 5 → 游戏闹钟音 ♪アラーム２.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Alarm6",
+      "title_zh": "闹钟 6 (Alarm 6)",
+      "source": "se/♪アラーム５.ogg",
+      "why": "循环闹钟 6 → 游戏闹钟音 ♪アラーム５.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Alarm7",
+      "title_zh": "闹钟 7 (Alarm 7)",
+      "source": "se/♪アラーム.ogg",
+      "why": "循环闹钟 7 → 游戏闹钟音 ♪アラーム.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Alarm8",
+      "title_zh": "闹钟 8 (Alarm 8)",
+      "source": "se/♪アラーム２.ogg",
+      "why": "循环闹钟 8 → 游戏闹钟音 ♪アラーム２.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Alarm9",
+      "title_zh": "闹钟 9 (Alarm 9)",
+      "source": "se/♪アラーム５.ogg",
+      "why": "循环闹钟 9 → 游戏闹钟音 ♪アラーム５.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Alarm10",
+      "title_zh": "闹钟 10 (Alarm 10)",
+      "source": "se/♪アラーム.ogg",
+      "why": "循环闹钟 10 → 游戏闹钟音 ♪アラーム.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Call",
+      "title_zh": "来电 1 (Incoming Call 1)",
+      "source": "se/♪携帯電話呼出中.ogg",
+      "why": "循环来电 1 → 游戏手机来电音 ♪携帯電話呼出中.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Call2",
+      "title_zh": "来电 2 (Incoming Call 2)",
+      "source": "se/♪携帯電話着信２.ogg",
+      "why": "循环来电 2 → 游戏手机来电音 ♪携帯電話着信２.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Call3",
+      "title_zh": "来电 3 (Incoming Call 3)",
+      "source": "se/♪携帯電話着信４.ogg",
+      "why": "循环来电 3 → 游戏手机来电音 ♪携帯電話着信４.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Call4",
+      "title_zh": "来电 4 (Incoming Call 4)",
+      "source": "se/♪携帯電話着信６.ogg",
+      "why": "循环来电 4 → 游戏手机来电音 ♪携帯電話着信６.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Call5",
+      "title_zh": "来电 5 (Incoming Call 5)",
+      "source": "se/♪携帯電話呼出中.ogg",
+      "why": "循环来电 5 → 游戏手机来电音 ♪携帯電話呼出中.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Call6",
+      "title_zh": "来电 6 (Incoming Call 6)",
+      "source": "se/♪携帯電話着信２.ogg",
+      "why": "循环来电 6 → 游戏手机来电音 ♪携帯電話着信２.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Call7",
+      "title_zh": "来电 7 (Incoming Call 7)",
+      "source": "se/♪携帯電話着信４.ogg",
+      "why": "循环来电 7 → 游戏手机来电音 ♪携帯電話着信４.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Call8",
+      "title_zh": "来电 8 (Incoming Call 8)",
+      "source": "se/♪携帯電話着信６.ogg",
+      "why": "循环来电 8 → 游戏手机来电音 ♪携帯電話着信６.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Call9",
+      "title_zh": "来电 9 (Incoming Call 9)",
+      "source": "se/♪携帯電話呼出中.ogg",
+      "why": "循环来电 9 → 游戏手机来电音 ♪携帯電話呼出中.ogg"
+    },
+    {
+      "key": ".Default/Notification.Looping.Call10",
+      "title_zh": "来电 10 (Incoming Call 10)",
+      "source": "se/♪携帯電話着信２.ogg",
+      "why": "循环来电 10 → 游戏手机来电音 ♪携帯電話着信２.ogg"
+    },
+    {
+      "key": ".Default/Open",
+      "title_zh": "打开程序",
+      "source": "se/【システム】決定３.ogg",
+      "why": "打开程序 → 游戏确认音【システム】決定３（注：仅传统 Win32 程序会触发该旧事件，现代设置应用由触发器处理） ⚠️ 已静音：实测被后台程序频繁误触发（每次 0.68s 提示音），注册表通道无法区分真实操作与后台触发；真实程序退出的反馈由守护程序 program-exit 合并触发器提供。",
+      "silent": true
+    },
+    {
+      "key": ".Default/PrintComplete",
+      "title_zh": "完成打印",
+      "source": "se/♪ドアブザー.ogg",
+      "why": "打印完成 → 游戏门铃音♪ドアブザー"
+    },
+    {
+      "key": ".Default/ProximityConnection",
+      "title_zh": "近场连接 (NFP Connection)",
+      "source": "se/スイッチ２.ogg",
+      "why": "近场连接 → 游戏开关音スイッチ２"
+    },
+    {
+      "key": ".Default/RestoreDown",
+      "title_zh": "向下还原",
+      "source": "se/【システム】カーソル１.ogg",
+      "why": "向下还原 → 游戏光标音【システム】カーソル１ ⚠️ 注册表 .Default\\RestoreDown 只在程序走 WM_SYSCOMMAND 路径时才发声（Chrome 系会响，微信等自绘标题栏直接 ShowWindow 的不响），已静音；改由守护程序按系统 WinEvent 统一播放（见 triggers → restore）。",
+      "silent": true
+    },
+    {
+      "key": ".Default/RestoreUp",
+      "title_zh": "向上还原",
+      "source": "se/【システム】カーソル１.ogg",
+      "why": "向上还原 → 游戏光标音【システム】カーソル１ ⚠️ 注册表 .Default\\RestoreUp 只在程序走 WM_SYSCOMMAND 路径时才发声（Chrome 系会响，微信等自绘标题栏直接 ShowWindow 的不响），已静音；改由守护程序按系统 WinEvent 统一播放（见 triggers → restore）。",
+      "silent": true
+    },
+    {
+      "key": ".Default/ShowBand",
+      "title_zh": "显示工具栏 (Show Toolbar Band)",
+      "source": "se/【システム】切替１.ogg",
+      "why": "显示工具栏 → 游戏切换音【システム】切替１"
+    },
+    {
+      "key": ".Default/SystemAsterisk",
+      "title_zh": "信息 (Asterisk)",
+      "source": "se/【システム】決定１.ogg",
+      "why": "信息提示 → 游戏确认音【システム】決定１ ⚠️ 已静音：实测被后台程序频繁误触发（每次 0.68s 提示音），注册表通道无法区分真实操作与后台触发；真实程序退出的反馈由守护程序 program-exit 合并触发器提供。",
+      "silent": true
+    },
+    {
+      "key": ".Default/SystemExclamation",
+      "title_zh": "警告 (Exclamation)",
+      "source": "se/【システム】キャンセル.ogg",
+      "why": "警告提示 → 游戏取消音【システム】キャンセル"
+    },
+    {
+      "key": ".Default/SystemExit",
+      "title_zh": "退出 Windows (Exit Windows)",
+      "source": "voice/{char}_end.ogg",
+      "why": "退出 Windows → {char_name}“退出确认”语音 roka_end（sysvo.format.askexit = %s_end）",
+      "tag": "end",
+      "char_variant": true
+    },
+    {
+      "key": ".Default/SystemHand",
+      "title_zh": "严重停止 (Critical Stop)",
+      "source": "se/♪ショッキング１.ogg",
+      "why": "严重停止 → 游戏冲击提示音♪ショッキング１"
+    },
+    {
+      "key": ".Default/SystemNotification",
+      "title_zh": "系统通知",
+      "source": "se/【システム】決定２.ogg",
+      "why": "系统通知 → 游戏确认音【システム】決定２ ⚠️ 已静音：实测被后台程序频繁误触发（每次 0.68s 提示音），注册表通道无法区分真实操作与后台触发；真实程序退出的反馈由守护程序 program-exit 合并触发器提供。",
+      "silent": true
+    },
+    {
+      "key": ".Default/SystemQuestion",
+      "title_zh": "提问 (Question)",
+      "source": "voice/{char}_dialog.ogg",
+      "why": "提问/询问 → {char_name}“确认对话框”语音 roka_dialog（sysvo.format.dialog / sysvo.format.ask*）",
+      "tag": "dialog",
+      "char_variant": true
+    },
+    {
+      "key": ".Default/WindowsLogoff",
+      "title_zh": "Windows 注销",
+      "source": "voice/{char}_goodbye.ogg",
+      "why": "注销 → {char_name}“游戏结束时”语音 roka_goodbye（sysvo.format.onexit = %s_goodbye） ⚠️ 注册表方式已静音：系统在注销时异步播放，放一半会话就被结束。改为守护程序的隐藏窗口在 WM_ENDSESSION 里同步播放 triggers → logoff，播完才让系统继续。",
+      "silent": true
+    },
+    {
+      "key": ".Default/WindowsLogon",
+      "title_zh": "Windows 登录",
+      "source": "voice/{char}_yuzu.ogg",
+      "why": "登录 → {char_name}“品牌开场”语音 roka_yuzu（sysvo.format.brand = %s_yuzu） ⚠️ 注册表方式已静音：本机“播放 Windows 启动声音”是关闭的（DisableStartupSound=1），系统根本不播这一项；而且 Run 项启动的守护程序要晚十几秒。改为由计划任务在登录瞬间拉起守护程序，等音频设备就绪后播放 triggers → logon。",
+      "silent": true
+    },
+    {
+      "key": ".Default/WindowsUAC",
+      "title_zh": "用户账户控制 (UAC)",
+      "source": "voice/{char}_dialog.ogg",
+      "why": "UAC 确认对话框 → {char_name}“确认对话框”语音 roka_dialog",
+      "tag": "dialog",
+      "char_variant": true
+    },
+    {
+      "key": ".Default/WindowsUnlock",
+      "title_zh": "Windows 解锁",
+      "source": "voice/{char}_load.ogg",
+      "why": "解锁 → {char_name}“读取存档”语音 roka_load（sysvo.format.load = %s_load）",
+      "tag": "load",
+      "char_variant": true
+    },
+    {
+      "key": "Explorer/ActivatingDocument",
+      "title_zh": "激活文档 (Complete Navigation)",
+      "source": "voice/{char}_text.ogg",
+      "why": "激活/打开文档（文本）→ {char_name}“文本设置”页语音 roka_text（sysvo.format.sys_p3 = %s_text）",
+      "tag": "text",
+      "char_variant": true
+    },
+    {
+      "key": "Explorer/BlockedPopup",
+      "title_zh": "拦截弹出窗口 (Blocked Pop-up)",
+      "source": "se/【システム】キャンセル.ogg",
+      "why": "拦截弹窗 → 游戏取消音【システム】キャンセル"
+    },
+    {
+      "key": "Explorer/EmptyRecycleBin",
+      "title_zh": "清空回收站",
+      "source": "se/ちりとり落とす.ogg",
+      "why": "清空回收站 → 游戏“倒簸箕/ちりとり落とす”音效，语义呼应"
+    },
+    {
+      "key": "Explorer/FeedDiscovered",
+      "title_zh": "发现订阅源 (Feed Discovered)",
+      "source": "se/♪携帯メール.ogg",
+      "why": "发现 RSS 订阅 → 游戏手机邮件音♪携帯メール"
+    },
+    {
+      "key": "Explorer/MoveMenuItem",
+      "title_zh": "移动菜单项 (Move Menu Item)",
+      "source": "se/【システム】カーソル２.ogg",
+      "why": "菜单移动 → 游戏光标音【システム】カーソル２"
+    },
+    {
+      "key": "Explorer/Navigating",
+      "title_zh": "开始导航 (Start Navigation)",
+      "source": "se/【システム】カーソル１.ogg",
+      "why": "导航跳转 → 游戏光标音【システム】カーソル１"
+    },
+    {
+      "key": "Explorer/SecurityBand",
+      "title_zh": "信息栏 (Information Bar)",
+      "source": "se/♪ショッキング１.ogg",
+      "why": "安全信息栏 → 游戏冲击提示音♪ショッキング１"
+    },
+    {
+      "key": "sapisvr/DisNumbersSound",
+      "title_zh": "语音识别：消歧义数字",
+      "source": "se/【システム】カーソル１.ogg",
+      "why": "语音识别消歧义 → 游戏光标音【システム】カーソル１"
+    },
+    {
+      "key": "sapisvr/HubOffSound",
+      "title_zh": "语音识别：关闭",
+      "source": "se/【システム】切替２.ogg",
+      "why": "语音识别关闭 → 游戏切换音【システム】切替２"
+    },
+    {
+      "key": "sapisvr/HubOnSound",
+      "title_zh": "语音识别：开启",
+      "source": "se/【システム】切替１.ogg",
+      "why": "语音识别开启 → 游戏切换音【システム】切替１"
+    },
+    {
+      "key": "sapisvr/HubSleepSound",
+      "title_zh": "语音识别：休眠",
+      "source": "se/♪ぼぅん.ogg",
+      "why": "语音识别休眠 → 游戏轻提示音♪ぼぅん"
+    },
+    {
+      "key": "sapisvr/MisrecoSound",
+      "title_zh": "语音识别：识别错误",
+      "source": "se/【システム】キャンセル.ogg",
+      "why": "语音识别失败 → 游戏取消音【システム】キャンセル"
+    },
+    {
+      "key": "sapisvr/PanelSound",
+      "title_zh": "语音识别：消歧义面板",
+      "source": "se/【システム】カーソル２.ogg",
+      "why": "语音识别面板 → 游戏光标音【システム】カーソル２"
+    }
+  ],
+  "triggers": [
+    {
+      "id": "settings",
+      "type": "process",
+      "match": "SystemSettings.exe",
+      "special": "uwp_settings",
+      "title_zh": "打开 Windows 设置",
+      "source": "voice/{char}_system.ogg",
+      "why": "游戏内打开“系统设置”选项页的语音 roka_system（sysse.ini: sysvo.format.option = %s_system）。Windows 11 的“设置”是 WinUI/UWP 应用，不会触发传统 AppEvents，因此由后台守护程序监听前台窗口来播放。",
+      "tag": "system",
+      "char_variant": true
+    },
+    {
+      "id": "notepad",
+      "type": "process",
+      "match": "notepad.exe",
+      "special": null,
+      "title_zh": "打开记事本",
+      "source": "voice/{char}_text.ogg",
+      "why": "打开记事本（文本编辑器）→ {char_name}“文本设置”页语音 roka_text（sysse.ini: sysvo.format.sys_p3 = %s_text）。若觉得打扰，可从 scheme_map.json 的 triggers 中移除本项。",
+      "tag": "text",
+      "char_variant": true
+    },
+    {
+      "id": "startmenu",
+      "type": "startmenu",
+      "match": "开始菜单宿主窗口 uncloak",
+      "title_zh": "打开开始菜单",
+      "source": "voice/{char}_senren.ogg",
+      "tag": "senren",
+      "char_variant": true,
+      "why": "开始菜单真正拉起 → 游戏标题画面语音（sysvo.format.title = %s_senren）。Win10/11 的开始菜单宿主窗口（StartMenuExperienceHost.exe 的 CoreWindow，标题“开始”）常驻、关闭时被 shell cloak，打开时 uncloak；守护程序用 WinEvent 捕获 + 轮询兜底，所以无论 Win 键、任务栏按钮还是 Ctrl+Esc 打开都会响，Win 键被游戏吃掉、菜单没弹出来时不响（不再按 Win 键就响）。"
+    },
+    {
+      "id": "logon",
+      "type": "logon",
+      "match": "守护程序登录启动（计划任务）",
+      "title_zh": "开机登录",
+      "source": "voice/{char}_yuzu.ogg",
+      "tag": "yuzu",
+      "char_variant": true,
+      "why": "开机登录 → 游戏品牌开场语音（与注册表 WindowsLogon 同一音源）。本机“播放 Windows 启动声音”是关闭的，系统不会播注册表项；改由计划任务在登录瞬间拉起守护程序，它检测到自己是在登录后不久启动的，就等音频设备就绪后播放（同一次登录只播一次）。"
+    },
+    {
+      "id": "logoff",
+      "type": "logoff",
+      "match": "WM_ENDSESSION（关机 / 注销）",
+      "title_zh": "关机 / 注销",
+      "source": "voice/{char}_goodbye.ogg",
+      "tag": "goodbye",
+      "char_variant": true,
+      "why": "关机 / 注销 → 游戏告别语音（与注册表 WindowsLogoff 同一音源）。守护程序持有一个隐藏的顶层窗口，在 WM_ENDSESSION 里同步播放（PlaySound 阻塞到播完才返回，系统会等它处理完再继续），所以不会被切断。"
+    },
+    {
+      "id": "program-exit",
+      "type": "program-exit",
+      "match": "*",
+      "title_zh": "程序退出（同名合并去重）",
+      "source": "se/【システム】キャンセル.ogg",
+      "why": "真实程序退出 → 游戏取消音【システム】キャンセル（sysse.ini: *.close = @cancel）。合并规则：同一程序的多个退出信号在 merge_window 秒内合并为一次播放；不同程序在 global_window 秒内相继退出也只播一次；require_gui 过滤从未拥有可见窗口的后台辅助进程；ignore 名单排除常驻辅助进程。",
+      "merge_window": 2.5,
+      "global_window": 1.5,
+      "require_gui": true,
+      "ignore": [
+        "conhost.exe",
+        "cmd.exe",
+        "dllhost.exe",
+        "svchost.exe",
+        "runtimebroker.exe",
+        "applicationframehost.exe",
+        "audiodg.exe",
+        "python.exe",
+        "pythonw.exe",
+        "tasklist.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "wmiprvse.exe",
+        "searchindexer.exe",
+        "searchprotocolhost.exe",
+        "searchhost.exe",
+        "shellexperiencehost.exe",
+        "widgets.exe",
+        "msedgewebview2.exe",
+        "fontdrvhost.exe",
+        "taskhostw.exe",
+        "sihost.exe",
+        "ctfmon.exe",
+        "dwm.exe"
+      ]
+    },
+    {
+      "id": "minimize",
+      "type": "minimize",
+      "match": "EVENT_SYSTEM_MINIMIZESTART",
+      "title_zh": "窗口最小化（任意程序、任意方式）",
+      "source": "se/【システム】切替２.ogg",
+      "global_window": 0.2,
+      "ignore_processes": [
+        "startmenuexperiencehost.exe",
+        "shellexperiencehost.exe",
+        "searchhost.exe",
+        "searchapp.exe",
+        "textinputhost.exe",
+        "runtimebroker.exe",
+        "lockapp.exe",
+        "dwm.exe",
+        "sihost.exe",
+        "audiodg.exe"
+      ],
+      "why": "窗口最小化 → 游戏切换音【システム】切替２（与注册表 Minimize 事件同一音源）。守护程序监听系统事件 EVENT_SYSTEM_MINIMIZESTART：无论是标题栏按钮、任务栏、Win+Down 还是程序自己调 ShowWindow，都会收到。仅相隔 0.2s 以内的连续事件（同一批量动作，如 Win+D 显示桌面、还原全部）合并为一次；人为逐次操作每次都响（同一窗口 0.25s 内重复信号才合并）；ignore_processes / 外壳窗口类不算。",
+      "same_window": 0.25
+    },
+    {
+      "id": "restore",
+      "type": "minimize",
+      "match": "EVENT_SYSTEM_MINIMIZEEND / 前台窗口取消最大化",
+      "title_zh": "窗口还原（从最小化恢复，或从最大化还原）",
+      "source": "se/【システム】カーソル１.ogg",
+      "global_window": 0.2,
+      "ignore_processes": [
+        "startmenuexperiencehost.exe",
+        "shellexperiencehost.exe",
+        "searchhost.exe",
+        "searchapp.exe",
+        "textinputhost.exe",
+        "runtimebroker.exe",
+        "lockapp.exe",
+        "dwm.exe",
+        "sihost.exe",
+        "audiodg.exe"
+      ],
+      "why": "窗口还原 → 游戏光标音【システム】カーソル１（与注册表 RestoreUp / RestoreDown 同一音源）。从最小化恢复由 EVENT_SYSTEM_MINIMIZEEND 捕获；从最大化还原由守护程序轮询前台窗口 IsZoomed 的下降沿捕获。",
+      "same_window": 0.25
+    },
+    {
+      "id": "maximize",
+      "type": "zoom",
+      "match": "前台窗口 IsZoomed 上升沿",
+      "title_zh": "窗口最大化",
+      "source": "se/【システム】切替１.ogg",
+      "why": "窗口最大化 → 游戏切换音【システム】切替１（与注册表 Maximize 事件同一音源）。守护程序每 150ms 轮询前台窗口的 IsZoomed，只在前台窗口从非最大化变为最大化时播放。"
+    }
+  ]
+}

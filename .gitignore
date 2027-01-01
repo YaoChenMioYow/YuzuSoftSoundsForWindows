@@ -12,6 +12,7 @@ windows_sound_changer/reports/
 windows_sound_changer/custom_sounds/
 windows_sound_changer/scheme_map.json
 windows_sound_changer/manager_state.json
+windows_sound_changer/ui_settings.json
 windows_sound_changer/*.log
 windows_sound_changer/*.pid
 windows_sound_changer/daemon.logon_marker
@@ -21,6 +22,7 @@ windows_sound_changer/chime_helper.log
 
 # 由游戏 CG 制作的本地图标（版权素材，不入库；仓库提供原创的 manager.ico）
 windows_sound_changer/manager_roka.ico
+src/YuzuSoftSoundsForWindows/Assets/manager_roka.ico
 
 # Python
 __pycache__/
@@ -30,3 +32,16 @@ __pycache__/
 _*.py
 _*.png
 *.tmp
+
+# .NET 构建与测试产物
+bin/
+obj/
+TestResults/
+*.user
+*.suo
+.vs/
+app.crash.log
+app.page.log
+
+# C# 运行时生成的数据文件
+windows_sound_changer/daemon.log*

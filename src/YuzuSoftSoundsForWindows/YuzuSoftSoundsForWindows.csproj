@@ -1,0 +1,68 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>YuzuSoftSoundsForWindows</RootNamespace>
+    <AssemblyName>YuzuSoftSoundsForWindows</AssemblyName>
+    <Version>1.0.0</Version>
+    <Authors>YaoChenMioYow (摇尘)</Authors>
+    <Description>将 Windows 系统事件音效替换为《千恋＊万花》角色语音的桌面工具</Description>
+    <RepositoryUrl>https://github.com/YaoChenMioYow/YuzuSoftSoundsForWindows</RepositoryUrl>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <StartupObject>YuzuSoftSoundsForWindows.Program</StartupObject>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <ApplicationIcon Condition="'$(UseOriginalIcon)' == 'true'">Assets\manager.ico</ApplicationIcon>
+    <ApplicationIcon Condition="'$(UseOriginalIcon)' != 'true' and Exists('Assets\manager_roka.ico')">Assets\manager_roka.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Wpf" Version="10.0.130" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />
+    <PackageReference Include="Microsoft.FluentUI.AspNetCore.Components" Version="4.14.6" />
+    <PackageReference Include="Microsoft.FluentUI.AspNetCore.Components.Icons" Version="4.14.6" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\YuzuSoftSoundsForWindows.Shared\YuzuSoftSoundsForWindows.Shared.csproj" />
+    <ProjectReference Include="..\YuzuSoftSoundsForWindows.Core\YuzuSoftSoundsForWindows.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Update="templates\scheme_template.json" CopyToOutputDirectory="PreserveNewest" />
+    <Resource Include="Assets\manager.ico" />
+    <Resource Include="Assets\manager_roka.ico" Condition="Exists('Assets\manager_roka.ico')" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 守护程序（.NET 10）：作为构建引用自动构建；解包助手（.NET Framework 4.8）在下方 Target 里单独构建并复制 -->
+    <ProjectReference Include="..\YuzuSoftSoundsForWindows.Daemon\YuzuSoftSoundsForWindows.Daemon.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Target Name="CopyExtractorHelper" AfterTargets="Build">
+    <MSBuild Projects="..\YuzuSoftSoundsForWindows.ExtractorHelper\YuzuSoftSoundsForWindows.ExtractorHelper.csproj"
+             Targets="Build" Properties="Configuration=$(Configuration);RuntimeIdentifier=;RuntimeIdentifiers=" />
+    <ItemGroup>
+      <_HelperFiles Include="..\YuzuSoftSoundsForWindows.ExtractorHelper\bin\$(Configuration)\**\*.*" />
+      <_DaemonFiles Include="..\YuzuSoftSoundsForWindows.Daemon\bin\$(Configuration)\net10.0-windows\*.dll;..\YuzuSoftSoundsForWindows.Daemon\bin\$(Configuration)\net10.0-windows\*.exe;..\YuzuSoftSoundsForWindows.Daemon\bin\$(Configuration)\net10.0-windows\*.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_HelperFiles)" DestinationFolder="$(OutDir)extractor\%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_DaemonFiles)" DestinationFolder="$(OutDir)daemon\%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_DaemonFiles)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="PublishDaemonAndHelper" AfterTargets="Publish">
+    <MSBuild Projects="..\YuzuSoftSoundsForWindows.ExtractorHelper\YuzuSoftSoundsForWindows.ExtractorHelper.csproj"
+             Targets="Build" Properties="Configuration=$(Configuration);RuntimeIdentifier=;RuntimeIdentifiers=" />
+    <MSBuild Projects="..\YuzuSoftSoundsForWindows.Daemon\YuzuSoftSoundsForWindows.Daemon.csproj"
+             Targets="Publish"
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=$(SelfContained);PublishDir=$(PublishDir)daemon\;UseAppHost=true" />
+    <ItemGroup>
+      <_PubHelperFiles Include="..\YuzuSoftSoundsForWindows.ExtractorHelper\bin\$(Configuration)\**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_PubHelperFiles)" DestinationFolder="$(PublishDir)extractor\%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <Delete Files="$(PublishDir)YuzuSoftSoundsForWindows.Daemon.exe;$(PublishDir)YuzuSoftSoundsForWindows.Daemon.dll;$(PublishDir)YuzuSoftSoundsForWindows.Daemon.deps.json;$(PublishDir)YuzuSoftSoundsForWindows.Daemon.runtimeconfig.json;$(PublishDir)YuzuSoftSoundsForWindows.Daemon.pdb"
+            Condition="Exists('$(PublishDir)daemon\YuzuSoftSoundsForWindows.Daemon.exe')" />
+  </Target>
+</Project>

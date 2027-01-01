@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>YuzuSoftSoundsForWindows.Daemon</RootNamespace>
+    <AssemblyName>YuzuSoftSoundsForWindows.Daemon</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\YuzuSoftSoundsForWindows.Shared\YuzuSoftSoundsForWindows.Shared.csproj" />
+    <ProjectReference Include="..\YuzuSoftSoundsForWindows.Core\YuzuSoftSoundsForWindows.Core.csproj" />
+  </ItemGroup>
+</Project>
